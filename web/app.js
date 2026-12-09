@@ -985,8 +985,11 @@ function renderGrid() {
     card.setAttribute('role', 'button');
     card.setAttribute('aria-label', game.title);
     card.append(artElement(game));
-    if (state.selectMode)
+    if (state.selectMode) {
       card.append(el('span', 'select-check', selected ? '✓' : ''));
+      card.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      card.setAttribute('aria-label', `${game.title}${selected ? ', selected' : ''}`);
+    }
 
     const body = el('div', 'card-body');
     body.append(el('h3', 'card-title', game.title));
@@ -1069,6 +1072,8 @@ function toggleSelection(id) {
   if (card) {
     const on = state.selected.has(id);
     card.classList.toggle('selected', on);
+    card.setAttribute('aria-pressed', on ? 'true' : 'false');
+    card.setAttribute('aria-label', `${card.querySelector('.card-title')?.textContent || ''}${on ? ', selected' : ''}`);
     const check = $('.select-check', card);
     if (check) check.textContent = on ? '✓' : '';
   }

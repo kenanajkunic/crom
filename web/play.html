@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080a0d">
+  <title>Play · crom</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/play.css">
+</head>
+<body class="play-page">
+  <header class="play-bar">
+    <a class="play-back" href="/" title="Back to library">
+      <span aria-hidden="true">←</span>
+      <span class="play-back-text">Library</span>
+    </a>
+    <div class="play-heading">
+      <h1 id="game-title">Loading…</h1>
+      <p id="game-sub"></p>
+    </div>
+    <div class="play-actions">
+      <a class="btn" id="download-rom" href="#" download>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m0 0 5-5m-5 5-5-5M4 20h16"/></svg>
+        <span>Download</span>
+      </a>
+      <button class="btn primary" id="sync-now" type="button" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66M20 4v7h-7"/></svg>
+        <span>Sync saves</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="play-layout">
+    <section class="stage">
+      <div class="stage-frame" id="stage-frame">
+        <div id="game"></div>
+        <div class="stage-message hidden" id="stage-message">
+          <div class="stage-message-inner">
+            <span class="stage-glyph" id="stage-glyph" aria-hidden="true">▦</span>
+            <h2 id="stage-title">Loading player…</h2>
+            <p id="stage-text"></p>
+            <div class="stage-links" id="stage-links"></div>
+          </div>
+        </div>
+      </div>
+      <div class="stage-foot">
+        <span id="core-info">No emulator loaded</span>
+        <span id="sync-status">Saves are stored on this machine</span>
+      </div>
+    </section>
+
+    <aside class="play-side">
+      <div class="side-card game-summary">
+        <div class="side-cover" id="side-cover"></div>
+        <div class="side-summary-text">
+          <p class="eyebrow" id="side-platform">Platform</p>
+          <h2 id="side-title">Game</h2>
+          <p id="side-meta"></p>
+        </div>
+      </div>
+
+      <div class="side-card">
+        <div class="side-heading">
+          <span>Saves &amp; states</span>
+          <span class="side-count" id="save-count">0 files</span>
+        </div>
+        <div class="side-saves" id="save-list">
+          <p class="side-note">No saves yet.</p>
+        </div>
+
+        <div class="side-divider"></div>
+        <div class="side-heading">
+          <span>Upload a file</span>
+        </div>
+        <div class="side-upload">
+          <select id="upload-kind" aria-label="Save type">
+            <option value="save">Save RAM (.srm / .sav)</option>
+            <option value="state">Save state (.state)</option>
+          </select>
+          <input type="file" id="upload-file" hidden>
+          <button class="btn tiny" id="upload-button" type="button">Choose file</button>
+        </div>
+        <p class="side-note" id="upload-name"></p>
+
+        <label class="side-toggle">
+          <input type="checkbox" id="autosave" checked>
+          <span>Autosave SRAM every minute</span>
+        </label>
+      </div>
+
+      <div class="side-card side-help">
+        <p><strong>Tip:</strong> use the player's own save menu for save states. crom mirrors save states to this server when the emulator writes one.</p>
+        <p>States are restored automatically from the newest state file when a game starts.</p>
+      </div>
+    </aside>
+  </main>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <script src="/play.js"></script>
+</body>
+</html>

@@ -1,0 +1,577 @@
+'use strict';
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+const match = window.location.pathname.match(/^\/play\/(\d+)\/?$/);
+const gameId = match ? Number(match[1]) : 0;
+
+const status = {
+  game: null,
+  config: { emulatorjs: false, writes: false },
+  saves: [],
+  syncing: false,
+  autosaveTimer: null,
+  uploadFile: null,
+  played: false,
+};
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+
+function toast(message, type = '') {
+  const node = el('div', `toast ${type}`.trim(), message);
+  $('#toasts').append(node);
+  setTimeout(() => {
+    node.style.transition = 'opacity .25s, transform .25s';
+    node.style.opacity = '0';
+    node.style.transform = 'translateY(6px)';
+    setTimeout(() => node.remove(), 260);
+  }, 3600);
+}
+
+function formatSize(bytes) {
+  if (!bytes && bytes !== 0) return '';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+  const digits = value >= 100 || unit === 0 ? 0 : value >= 10 ? 1 : 2;
+  return `${value.toFixed(digits)} ${units[unit]}`;
+}
+
+function formatDate(seconds) {
+  if (!seconds) return 'never';
+  return new Date(seconds * 1000).toLocaleString(undefined, {
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, { credentials: 'same-origin', ...options });
+  const type = response.headers.get('content-type') || '';
+  let data = null;
+  if (type.includes('json')) {
+    try { data = await response.json(); } catch (_) { data = null; }
+  }
+  if (!response.ok) {
+    throw new Error((data && data.error) || `Request failed (${response.status})`);
+  }
+  return data;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function safeName(extension) {
+  const base = (status.game && status.game.title ? status.game.title : 'game')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 90);
+  return `${base || 'game'}.${extension}`;
+}
+
+function saveUrl(save) {
+  return `/api/games/${gameId}/saves/${encodeURIComponent(save.kind)}/${encodeURIComponent(save.filename)}`;
+}
+
+function latest(kind) {
+  const filtered = status.saves.filter((save) => save.kind === kind);
+  filtered.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  return filtered[0] || null;
+}
+
+function manager() {
+  const emulator = window.EJS_emulator;
+  return emulator && emulator.gameManager ? emulator.gameManager : null;
+}
+
+/* ---------- rendering ---------- */
+
+function renderHeader() {
+  const game = status.game;
+  document.title = `${game.title} · crom`;
+  $('#game-title').textContent = game.title;
+  const bits = [game.platformName || game.platform];
+  if (game.year) bits.push(String(game.year));
+  if (game.region) bits.push(game.region);
+  if (game.genre) bits.push(game.genre);
+  $('#game-sub').textContent = bits.join(' · ');
+  $('#download-rom').href = `/api/games/${game.id}/rom`;
+
+  $('#side-platform').textContent = game.platformName || game.platform || 'ROM';
+  $('#side-title').textContent = game.title;
+  const meta = [];
+  if (game.developer) meta.push(game.developer);
+  if (game.year) meta.push(String(game.year));
+  if (game.size) meta.push(formatSize(game.size));
+  $('#side-meta').textContent = meta.join(' · ');
+
+  const cover = $('#side-cover');
+  cover.replaceChildren();
+  if (game.art && game.art.box) {
+    const img = el('img');
+    img.src = `/api/games/${game.id}/art?kind=box`;
+    img.alt = '';
+    img.addEventListener('error', () => {
+      img.remove();
+      cover.append(fallbackCover());
+    }, { once: true });
+    cover.append(img);
+  } else {
+    cover.append(fallbackCover());
+  }
+
+  const core = game.core || null;
+  $('#core-info').textContent = core
+    ? `Core: ${core}${status.config.emulatorjs ? '' : ' · EmulatorJS not installed'}`
+    : 'No emulator core mapped';
+
+  if (!status.config.writes) {
+    $('#sync-now').disabled = true;
+    $('#upload-button').disabled = true;
+    $('#sync-status').textContent = 'Writes are disabled for this client';
+  }
+}
+
+function fallbackCover() {
+  const box = el('div', 'placeholder grad-0');
+  box.append(el('span', 'mono-mark', (status.game.platform || 'ROM').toUpperCase().slice(0, 4)));
+  return box;
+}
+
+function renderSaves() {
+  const list = $('#save-list');
+  list.replaceChildren();
+  const saves = status.saves.slice();
+  saves.sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === 'save' ? -1 : 1;
+    return (b.updatedAt || 0) - (a.updatedAt || 0);
+  });
+  $('#save-count').textContent = `${saves.length} file${saves.length === 1 ? '' : 's'}`;
+  if (!saves.length) {
+    list.append(el('p', 'side-note', 'No saves yet. Saves and states you create in the player are mirrored here.'));
+    return;
+  }
+  for (const save of saves) {
+    const row = el('div', 'side-save');
+    row.append(el('span', `kind ${save.kind}`, save.kind === 'state' ? 'state' : 'save'));
+    const name = el('span', 'name', save.filename);
+    name.title = `${save.filename} · ${formatDate(save.updatedAt)}`;
+    row.append(name);
+    row.append(el('span', 'size', formatSize(save.size)));
+
+    const actions = el('div', 'acts');
+    if (save.kind === 'state') {
+      const load = el('button', '', '↺');
+      load.type = 'button';
+      load.title = 'Load this state now';
+      load.addEventListener('click', () => restoreSave(save));
+      actions.append(load);
+    }
+    const download = el('a', '', '↓');
+    download.href = saveUrl(save);
+    download.title = 'Download';
+    actions.append(download);
+    const remove = el('button', 'danger', '×');
+    remove.type = 'button';
+    remove.title = 'Delete';
+    remove.addEventListener('click', () => deleteSave(save));
+    actions.append(remove);
+    row.append(actions);
+    list.append(row);
+  }
+}
+
+function setStatus(text) {
+  $('#sync-status').textContent = text;
+}
+
+/* ---------- messages ---------- */
+
+function showMessage(kind, detail) {
+  const overlay = $('#stage-message');
+  overlay.classList.remove('hidden');
+  const links = $('#stage-links');
+  links.replaceChildren();
+  if (kind === 'loading') {
+    $('#stage-glyph').textContent = '▶';
+    $('#stage-title').textContent = 'Starting player…';
+    $('#stage-text').textContent = 'Loading the emulator core and ROM. Large games can take a moment.';
+    return;
+  }
+  if (kind === 'setup') {
+    $('#stage-glyph').textContent = '⚙';
+    $('#stage-title').textContent = 'EmulatorJS is not installed';
+    $('#stage-text').textContent =
+      'crom found no emulator at web/emulatorjs/loader.js. Download the EmulatorJS data files, ' +
+      'copy the contents of the data folder into web/emulatorjs/, and reload this page. ' +
+      'Downloads, artwork and save management work without it.';
+    const link = el('a', 'btn tiny', 'EmulatorJS downloads');
+    link.href = 'https://emulatorjs.org/docs/getting-started';
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    links.append(link);
+    return;
+  }
+  if (kind === 'unsupported') {
+    $('#stage-glyph').textContent = '▦';
+    $('#stage-title').textContent = 'No emulator for this platform yet';
+    $('#stage-text').textContent = detail ||
+      'EmulatorJS does not ship a core for this system. You can still download the ROM and manage saves here.';
+    return;
+  }
+  $('#stage-glyph').textContent = '!';
+  $('#stage-title').textContent = 'Could not start the game';
+  $('#stage-text').textContent = detail || 'Unknown error';
+}
+
+function hideMessage() {
+  $('#stage-message').classList.add('hidden');
+}
+
+/* ---------- EmulatorJS ---------- */
+
+function installHooks() {
+  window.EJS_onGameStart = function () {
+    hideMessage();
+    $('#sync-now').disabled = !status.config.writes;
+    setStatus(status.config.writes ? 'Saves sync to this machine' : 'Writes are disabled for this client');
+    markPlayed();
+  };
+
+  window.EJS_onSaveState = function (payload) {
+    if (payload && payload.state && status.config.writes) {
+      uploadBytes('state', safeName('state'), payload.state).catch((error) => {
+        toast(`State sync failed: ${error.message}`, 'error');
+      });
+    }
+    return 0;
+  };
+
+  window.EJS_onSaveSave = function (payload) {
+    if (payload && payload.save && status.config.writes) {
+      uploadBytes('save', safeName('srm'), payload.save).catch((error) => {
+        toast(`Save sync failed: ${error.message}`, 'error');
+      });
+    }
+    return 0;
+  };
+}
+
+async function startEmulator() {
+  const game = status.game;
+  if (!status.config.emulatorjs) {
+    showMessage('setup');
+    return;
+  }
+  if (!game.core) {
+    showMessage('unsupported');
+    return;
+  }
+
+  showMessage('loading');
+  installHooks();
+
+  const newestState = latest('state');
+  window.EJS_player = '#game';
+  window.EJS_core = game.core;
+  window.EJS_gameUrl = `/api/games/${game.id}/rom`;
+  window.EJS_gameName = game.title;
+  window.EJS_pathtodata = '/emulatorjs/';
+  window.EJS_startOnLoaded = true;
+  window.EJS_color = '#74f2b4';
+  window.EJS_language = 'en-US';
+  /* Only the PSP and DOS cores require threads. Enabling threaded cores for
+     everything makes old systems use heavier builds and needs the matching
+     -thread core files on disk. */
+  window.EJS_threads = (game.core === 'psp' || game.core === 'dos') &&
+    window.crossOriginIsolated === true;
+  window.EJS_defaultOptions = { 'save-state-location': 'browser' };
+  if (newestState) window.EJS_loadStateURL = saveUrl(newestState);
+
+  const script = document.createElement('script');
+  script.src = '/emulatorjs/loader.js';
+  script.addEventListener('error', () => {
+    showMessage('setup');
+  });
+  script.addEventListener('load', async () => {
+    const mgr = await waitForManager(20000);
+    if (!mgr) {
+      showMessage('error', 'EmulatorJS loaded but the emulator never became ready. Check the browser console for the failing core file.');
+      return;
+    }
+    hideMessage();
+    $('#sync-now').disabled = !status.config.writes;
+    setStatus('Emulator ready');
+    markPlayed();
+    loadServerSave(newestState ? newestState.filename : null);
+  });
+  document.body.append(script);
+}
+
+async function waitForManager(timeout) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const mgr = manager();
+    if (mgr && mgr.FS) {
+      await sleep(900);
+      return mgr;
+    }
+    await sleep(150);
+  }
+  return null;
+}
+
+async function loadServerSave(stateFilename) {
+  const save = latest('save');
+  if (!save) return;
+  try {
+    const response = await fetch(saveUrl(save), { credentials: 'same-origin' });
+    if (!response.ok) return;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!bytes.byteLength) return;
+    const mgr = manager();
+    if (!mgr || typeof mgr.getSaveFilePath !== 'function') return;
+    const path = mgr.getSaveFilePath();
+    if (!path) return;
+    mgr.FS.writeFile(path, bytes);
+    if (typeof mgr.loadSaveFiles === 'function') mgr.loadSaveFiles();
+    setStatus(`Loaded ${save.filename}`);
+    if (stateFilename) setStatus(`Loaded ${save.filename} and newest state`);
+  } catch (_) {
+    /* save injection is best-effort */
+  }
+}
+
+/* ---------- saves ---------- */
+
+async function refreshSaves() {
+  try {
+    const saves = await api(`/api/games/${gameId}/saves`);
+    status.saves = Array.isArray(saves) ? saves : [];
+    renderSaves();
+    return status.saves;
+  } catch (_) {
+    return status.saves;
+  }
+}
+
+async function uploadBytes(kind, filename, bytes) {
+  if (!status.config.writes) throw new Error('writes are disabled for this client');
+  const params = new URLSearchParams({ kind, filename });
+  const query = params.toString().replace(/\+/g, '%20');
+  await api(`/api/games/${gameId}/saves?${query}`, {
+    method: 'POST',
+    body: bytes,
+  });
+  await refreshSaves();
+}
+
+async function syncNow() {
+  if (status.syncing) return;
+  const mgr = manager();
+  if (!mgr) {
+    toast('The emulator is not ready yet', 'error');
+    return;
+  }
+  status.syncing = true;
+  const button = $('#sync-now');
+  button.disabled = true;
+  setStatus('Syncing save files…');
+  try {
+    let uploaded = 0;
+    let saveFile = null;
+    let stateFile = null;
+    try {
+      saveFile = mgr.getSaveFile ? mgr.getSaveFile() : null;
+    } catch (_) { saveFile = null; }
+    try {
+      stateFile = mgr.getState ? mgr.getState() : null;
+    } catch (_) { stateFile = null; }
+
+    if (saveFile && saveFile.byteLength) {
+      await uploadBytes('save', safeName('srm'), saveFile);
+      uploaded++;
+    }
+    if (stateFile && stateFile.byteLength) {
+      await uploadBytes('state', safeName('state'), stateFile);
+      uploaded++;
+    }
+    if (uploaded) {
+      setStatus(`Synced ${uploaded} file${uploaded === 1 ? '' : 's'} at ${new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`);
+      toast('Saves synced to the server', 'success');
+    } else {
+      setStatus('Nothing new to sync yet');
+      toast('No save data was available to sync', 'error');
+    }
+  } catch (error) {
+    setStatus('Sync failed');
+    toast(error.message, 'error');
+  } finally {
+    status.syncing = false;
+    button.disabled = !status.config.writes;
+  }
+}
+
+async function autosave() {
+  if (status.syncing || !status.config.writes) return;
+  if (document.visibilityState === 'hidden') return;
+  const checkbox = $('#autosave');
+  if (!checkbox.checked) return;
+  const mgr = manager();
+  if (!mgr) return;
+  try {
+    const file = mgr.getSaveFile ? mgr.getSaveFile() : null;
+    if (!file || !file.byteLength) return;
+    status.syncing = true;
+    await uploadBytes('save', safeName('srm'), file);
+    setStatus(`Autosaved SRAM at ${new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`);
+  } catch (_) {
+    /* autosave is best-effort */
+  } finally {
+    status.syncing = false;
+  }
+}
+
+async function restoreSave(save) {
+  const mgr = manager();
+  if (!mgr) {
+    toast('The emulator is not ready yet', 'error');
+    return;
+  }
+  try {
+    const response = await fetch(saveUrl(save), { credentials: 'same-origin' });
+    if (!response.ok) throw new Error('could not download save');
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (save.kind === 'state') {
+      if (!mgr.loadState) throw new Error('this core does not support save states');
+      mgr.loadState(bytes);
+      setStatus(`Loaded ${save.filename}`);
+      toast('Save state loaded', 'success');
+    } else {
+      const path = mgr.getSaveFilePath();
+      mgr.FS.writeFile(path, bytes);
+      if (mgr.loadSaveFiles) mgr.loadSaveFiles();
+      setStatus(`Restored ${save.filename}`);
+      toast('Save RAM restored — restart the game if it does not apply immediately', 'success');
+    }
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function deleteSave(save) {
+  if (!confirm(`Delete ${save.filename}?`)) return;
+  try {
+    await api(saveUrl(save), { method: 'DELETE' });
+    toast('Save deleted', 'success');
+    await refreshSaves();
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+/* ---------- upload control ---------- */
+
+function bindUpload() {
+  const input = $('#upload-file');
+  const button = $('#upload-button');
+  const name = $('#upload-name');
+
+  button.addEventListener('click', async () => {
+    if (!status.uploadFile) {
+      input.click();
+      return;
+    }
+    if (!status.config.writes) {
+      toast('Writes are disabled for this client', 'error');
+      return;
+    }
+    button.disabled = true;
+    try {
+      const kind = $('#upload-kind').value;
+      const file = status.uploadFile;
+      await uploadBytes(kind, file.name, file);
+      toast(`${kind === 'state' ? 'State' : 'Save'} uploaded`, 'success');
+      status.uploadFile = null;
+      input.value = '';
+      name.textContent = '';
+      button.textContent = 'Choose file';
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      button.disabled = !status.config.writes;
+    }
+  });
+
+  input.addEventListener('change', () => {
+    const file = input.files && input.files[0];
+    status.uploadFile = file || null;
+    if (file) {
+      name.textContent = `${file.name} · ${formatSize(file.size)}`;
+      button.textContent = 'Upload file';
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.state')) $('#upload-kind').value = 'state';
+      else if (lower.endsWith('.srm') || lower.endsWith('.sav')) $('#upload-kind').value = 'save';
+    } else {
+      name.textContent = '';
+      button.textContent = 'Choose file';
+    }
+  });
+}
+
+/* ---------- lifecycle ---------- */
+
+function bindEvents() {
+  bindUpload();
+  $('#sync-now').addEventListener('click', syncNow);
+  $('#autosave').addEventListener('change', (event) => {
+    if (event.target.checked) toast('Autosave enabled');
+    else toast('Autosave disabled');
+  });
+  window.addEventListener('pagehide', () => {
+    if (status.autosaveTimer) clearInterval(status.autosaveTimer);
+  });
+}
+
+async function markPlayed() {
+  if (status.played || !status.config.writes) return;
+  status.played = true;
+  try {
+    await api(`/api/games/${gameId}/user?play=1`, { method: 'POST' });
+  } catch (_) {
+    status.played = false; /* play tracking is optional */
+  }
+}
+
+async function init() {
+  bindEvents();
+  if (!gameId) {
+    showMessage('error', 'This player URL is missing a game id.');
+    return;
+  }
+  try {
+    const [game, config] = await Promise.all([
+      api(`/api/games/${gameId}`),
+      api('/api/config'),
+    ]);
+    status.game = game;
+    status.config = config;
+    status.saves = Array.isArray(game.saves) ? game.saves : [];
+    renderHeader();
+    renderSaves();
+    await startEmulator();
+    status.autosaveTimer = setInterval(autosave, 60000);
+  } catch (error) {
+    showMessage('error', error.message);
+  }
+}
+
+init();

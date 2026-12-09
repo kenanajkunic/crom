@@ -1,0 +1,513 @@
+#!/bin/sh
+# End-to-end smoke test for crom. Uses only POSIX sh, curl, cmp and sed.
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$ROOT"
+
+find_free_port() {
+    candidate=$1
+    while [ "$candidate" -lt 65000 ]; do
+        code=$(curl -s -o /dev/null --max-time 0.3 -w '%{http_code}' \
+            "http://127.0.0.1:$candidate/" 2>/dev/null || true)
+        if [ -z "$code" ] || [ "$code" = "000" ]; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+        candidate=$((candidate + 1))
+    done
+    return 1
+}
+
+PORT=${CROM_TEST_PORT:-$(find_free_port 18298)}
+AUTH_PORT=$(find_free_port $((PORT + 1)))
+BASE="http://127.0.0.1:$PORT"
+AUTH_BASE="http://127.0.0.1:$AUTH_PORT"
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/crom-smoke.XXXXXX")
+SERVER_PID=
+AUTH_PID=
+PASS=0
+FAIL=0
+
+cleanup() {
+    [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true
+    [ -n "$AUTH_PID" ] && kill "$AUTH_PID" 2>/dev/null || true
+    wait 2>/dev/null || true
+    rm -rf "$TMP"
+}
+trap cleanup EXIT INT TERM
+
+ok() {
+    PASS=$((PASS + 1))
+    printf 'ok   %s\n' "$1"
+}
+
+bad() {
+    FAIL=$((FAIL + 1))
+    printf 'FAIL %s\n' "$1"
+}
+
+check_contains() {
+    label=$1
+    body=$2
+    needle=$3
+    case $body in
+        *"$needle"*) ok "$label" ;;
+        *)
+            bad "$label (missing: $needle)"
+            printf '%s\n' "$body" | head -c 1200
+            printf '\n'
+            ;;
+    esac
+}
+
+check_status() {
+    label=$1
+    expected=$2
+    actual=$3
+    if [ "$expected" = "$actual" ]; then
+        ok "$label"
+    else
+        bad "$label (expected $expected, got $actual)"
+    fi
+}
+
+wait_for_server() {
+    base=$1
+    pid=$2
+    tries=0
+    while [ "$tries" -lt 100 ]; do
+        if curl -fsS "$base/api/health" >/dev/null 2>&1; then
+            return 0
+        fi
+        if ! kill -0 "$pid" 2>/dev/null; then
+            return 1
+        fi
+        tries=$((tries + 1))
+        sleep 0.1
+    done
+    return 1
+}
+
+stop_pid() {
+    [ -n "$1" ] || return 0
+    kill "$1" 2>/dev/null || true
+    wait "$1" 2>/dev/null || true
+}
+
+printf '==> building\n'
+make >/dev/null
+
+mkdir -p "$TMP/roms/nes/art" "$TMP/roms/snes" "$TMP/state" "$TMP/config"
+
+printf 'NESROMDATA' > "$TMP/roms/nes/Super Mario Bros. (USA) (Rev 1).nes"
+printf 'SNESROMDATA' > "$TMP/roms/snes/Legend of Zelda, The (USA).sfc"
+printf 'PNGDATA' > "$TMP/roms/nes/art/Super Mario Bros. (USA) (Rev 1).png"
+
+cat > "$TMP/roms/nes/gamelist.xml" <<'XML'
+<?xml version="1.0"?>
+<gameList>
+  <game>
+    <path>./Super Mario Bros. (USA) (Rev 1).nes</path>
+    <name>Super Mario Bros.</name>
+    <desc>A classic platformer.</desc>
+    <image>./art/Super Mario Bros. (USA) (Rev 1).png</image>
+    <developer>Nintendo</developer>
+    <publisher>Nintendo</publisher>
+    <genre>Platformer</genre>
+    <players>2</players>
+    <releasedate>19850913T000000</releasedate>
+    <rating>0.9</rating>
+  </game>
+</gameList>
+XML
+
+printf '==> starting crom\n'
+XDG_STATE_HOME="$TMP/state" XDG_CONFIG_HOME="$TMP/config" \
+    ./build/crom --library "Smoke=$TMP/roms" --host 127.0.0.1 \
+    --port "$PORT" >"$TMP/server.log" 2>&1 &
+SERVER_PID=$!
+
+if ! wait_for_server "$BASE" "$SERVER_PID" ||
+   ! grep -q "listening on http://127.0.0.1:$PORT" "$TMP/server.log"; then
+    printf 'server did not start on port %s (is it already in use?):\n' "$PORT"
+    cat "$TMP/server.log"
+    exit 1
+fi
+
+printf '==> api basics\n'
+check_contains "health" "$(curl -fsS "$BASE/api/health")" '"ok":true'
+config=$(curl -fsS "$BASE/api/config")
+check_contains "config reports EmulatorJS state" "$config" '"emulatorjs":'
+check_contains "config reports writes" "$config" '"writes":true'
+check_contains "config reports auth off" "$config" '"auth":false'
+
+libraries=$(curl -fsS "$BASE/api/libraries")
+check_contains "library listed" "$libraries" '"name":"Smoke"'
+check_contains "library count" "$libraries" '"count":2'
+
+platforms=$(curl -fsS "$BASE/api/platforms")
+check_contains "platform summary total" "$platforms" '"total":2'
+check_contains "nes platform" "$platforms" '"slug":"nes"'
+check_contains "nes core" "$platforms" '"core":"nes"'
+check_contains "snes core" "$platforms" '"core":"snes"'
+
+games=$(curl -fsS "$BASE/api/games")
+check_contains "games total" "$games" '"total":2'
+check_contains "gamelist title" "$games" '"title":"Super Mario Bros."'
+check_contains "platform name" "$games" '"platformName":"Nintendo Entertainment System"'
+check_contains "region parsed" "$games" '"region":"USA"'
+
+detail=$(curl -fsS "$BASE/api/games/1")
+check_contains "detail description" "$detail" '"description":"A classic platformer."'
+check_contains "detail developer" "$detail" '"developer":"Nintendo"'
+check_contains "detail year" "$detail" '"year":1985'
+check_contains "detail art" "$detail" '"box":true'
+check_contains "detail core" "$detail" '"core":"nes"'
+check_contains "detail play url" "$detail" '"playUrl":"/play/1"'
+
+printf '==> files\n'
+curl -fsS -o "$TMP/rom.bin" "$BASE/api/games/1/rom"
+if cmp -s "$TMP/rom.bin" "$TMP/roms/nes/Super Mario Bros. (USA) (Rev 1).nes"; then
+    ok "ROM download"
+else
+    bad "ROM download"
+fi
+
+curl -fsS -o "$TMP/art.bin" "$BASE/api/games/1/art?kind=box"
+if cmp -s "$TMP/art.bin" "$TMP/roms/nes/art/Super Mario Bros. (USA) (Rev 1).png"; then
+    ok "artwork download"
+else
+    bad "artwork download"
+fi
+
+curl -fsS -H 'Range: bytes=2-5' -o "$TMP/range.bin" "$BASE/api/games/1/rom"
+printf 'SROM' > "$TMP/range-expected.bin"
+if cmp -s "$TMP/range.bin" "$TMP/range-expected.bin"; then
+    ok "range request"
+else
+    bad "range request"
+fi
+
+check_status "unknown game is 404" 404 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/api/games/99999")"
+
+printf '==> conditional requests\n'
+rom="$BASE/api/games/1/rom"
+etag=$(curl -sSI "$rom" | tr -d '\r' | sed -n 's/^[Ee][Tt]ag: //p')
+last_modified=$(curl -sSI "$rom" | tr -d '\r' |
+    sed -n 's/^[Ll]ast-[Mm]odified: //p')
+if [ -n "$etag" ] && [ -n "$last_modified" ]; then
+    ok "validators present"
+else
+    bad "validators present"
+fi
+check_status "etag revalidation" 304 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' \
+        -H "If-None-Match: $etag" "$rom")"
+check_status "weak etag revalidation" 304 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' \
+        -H "If-None-Match: W/$etag" "$rom")"
+check_status "stale etag refetches" 200 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' \
+        -H 'If-None-Match: "stale"' "$rom")"
+check_status "if-modified-since revalidation" 304 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' \
+        -H "If-Modified-Since: $last_modified" "$rom")"
+check_status "if-modified-since stale" 200 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' \
+        -H 'If-Modified-Since: Thu, 01 Jan 1970 00:00:00 GMT' "$rom")"
+if [ "$(curl -sS -o /dev/null -w '%{size_download}' \
+    -H "If-None-Match: $etag" "$rom")" = "0" ]; then
+    ok "304 has no body"
+else
+    bad "304 has no body"
+fi
+check_status "if-range resumes" 206 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' \
+        -H 'Range: bytes=0-3' -H "If-Range: $etag" "$rom")"
+check_status "stale if-range sends full file" 200 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' \
+        -H 'Range: bytes=0-3' -H 'If-Range: "stale"' "$rom")"
+
+printf '==> user data\n'
+curl -fsS -X POST \
+    "$BASE/api/games/1/user?favorite=1&status=playing&rating=4&notes=hello%20world" \
+    >/dev/null
+detail=$(curl -fsS "$BASE/api/games/1")
+check_contains "favorite saved" "$detail" '"favorite":true'
+check_contains "status saved" "$detail" '"status":"playing"'
+check_contains "rating saved" "$detail" '"userRating":4'
+check_contains "notes saved" "$detail" '"notes":"hello world"'
+
+curl -fsS -X POST "$BASE/api/games/1/user?play=1" >/dev/null
+detail=$(curl -fsS "$BASE/api/games/1")
+check_contains "play count" "$detail" '"playCount":1'
+
+filtered=$(curl -fsS "$BASE/api/games?favorite=1")
+check_contains "favorite filter" "$filtered" '"total":1'
+filtered=$(curl -fsS "$BASE/api/games?q=zelda")
+check_contains "search filter" "$filtered" '"total":1'
+check_contains "search result" "$filtered" '"title":"Legend of Zelda, The"'
+
+printf '==> metadata editing\n'
+metadata=$(curl -fsS -X POST \
+    "$BASE/api/games/1/metadata?title=Super%20Mario%20Bros.&release_date=1985-09-13&developer=Nintendo&publisher=Nintendo&genre=Platformer&players=2&rating=9.5&description=Updated%20description.")
+check_contains "metadata title" "$metadata" '"title":"Super Mario Bros."'
+check_contains "metadata year" "$metadata" '"year":1985'
+check_contains "metadata rating" "$metadata" '"rating":9.5'
+check_contains "metadata description" "$metadata" '"description":"Updated description."'
+
+if [ -f "$TMP/roms/nes/gamelist.xml" ] &&
+   grep -q '<name>Super Mario Bros.</name>' "$TMP/roms/nes/gamelist.xml" &&
+   grep -q '<releasedate>1985-09-13</releasedate>' "$TMP/roms/nes/gamelist.xml"; then
+    ok "metadata written to gamelist.xml"
+else
+    bad "metadata written to gamelist.xml"
+    cat "$TMP/roms/nes/gamelist.xml" 2>/dev/null || true
+fi
+
+check_status "invalid platform rejected" 400 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+        "$BASE/api/games/1/metadata?platform=bogus")"
+check_status "invalid rating rejected" 400 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+        "$BASE/api/games/1/metadata?rating=99")"
+check_status "non-numeric rating rejected" 400 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+        "$BASE/api/games/1/metadata?rating=8abc")"
+
+printf '\211PNG\r\n\032\nNEWPNGDATA' > "$TMP/newart.png"
+art_upload=$(curl -fsS -X POST --data-binary @"$TMP/newart.png" \
+    "$BASE/api/games/1/art?kind=box&ext=png")
+check_contains "art upload ok" "$art_upload" '"kind":"box"'
+curl -fsS -o "$TMP/newart-out.bin" "$BASE/api/games/1/art?kind=box"
+if cmp -s "$TMP/newart-out.bin" "$TMP/newart.png"; then
+    ok "uploaded art served"
+else
+    bad "uploaded art served"
+fi
+check_status "invalid art kind rejected" 400 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+        --data-binary @"$TMP/newart.png" "$BASE/api/games/1/art?kind=bogus")"
+check_status "invalid art type rejected" 400 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+        --data-binary @"$TMP/newart.png" "$BASE/api/games/1/art?kind=box&ext=txt")"
+printf 'NOTANIMAGE' > "$TMP/notimage.png"
+check_status "non-image art rejected" 400 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+        --data-binary @"$TMP/notimage.png" "$BASE/api/games/1/art?kind=box&ext=png")"
+check_status "art extension mismatch rejected" 400 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+        --data-binary @"$TMP/newart.png" "$BASE/api/games/1/art?kind=box&ext=jpg")"
+
+printf '==> request origin checks\n'
+check_status "cross-origin write rejected" 403 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+        -H 'Origin: https://evil.example' "$BASE/api/scan")"
+check_status "cross-origin delete rejected" 403 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE \
+        -H 'Origin: null' "$BASE/api/games/1/saves/save/none.srm")"
+check_status "same-origin write accepted" 200 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+        -H "Origin: $BASE" "$BASE/api/scan")"
+
+printf '==> saves\n'
+printf 'SAVEDATA123' | curl -fsS -X POST --data-binary @- \
+    "$BASE/api/games/1/saves?kind=save&filename=smoke.srm" >/dev/null
+saves=$(curl -fsS "$BASE/api/games/1/saves")
+check_contains "save listed" "$saves" '"filename":"smoke.srm"'
+
+curl -fsS -o "$TMP/save.bin" "$BASE/api/games/1/saves/save/smoke.srm"
+printf 'SAVEDATA123' > "$TMP/save-expected.bin"
+if cmp -s "$TMP/save.bin" "$TMP/save-expected.bin"; then
+    ok "save download"
+else
+    bad "save download"
+fi
+
+check_status "save traversal rejected" 400 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' \
+        "$BASE/api/games/1/saves/save/..%2F..%2Fetc%2Fpasswd")"
+
+printf 'PERCENT' | curl -fsS -X POST --data-binary @- \
+    "$BASE/api/games/1/saves?kind=save&filename=100%2525.srm" >/dev/null
+curl -fsS -o "$TMP/percent.bin" \
+    "$BASE/api/games/1/saves/save/100%2525.srm"
+printf 'PERCENT' > "$TMP/percent-expected.bin"
+if cmp -s "$TMP/percent.bin" "$TMP/percent-expected.bin"; then
+    ok "save filename with percent sign"
+else
+    bad "save filename with percent sign"
+fi
+curl -fsS -X DELETE "$BASE/api/games/1/saves/save/100%2525.srm" >/dev/null
+
+printf 'SAVE5' | curl -fsS -X POST --data-binary @- \
+    "$BASE/api/games/1/saves?kind=state&filename=slot%201.state" >/dev/null
+saves=$(curl -fsS "$BASE/api/games/1/saves")
+check_contains "state with space listed" "$saves" '"filename":"slot 1.state"'
+
+curl -fsS -X DELETE "$BASE/api/games/1/saves/state/slot%201.state" >/dev/null
+saves=$(curl -fsS "$BASE/api/games/1/saves")
+check_contains "save still listed" "$saves" '"filename":"smoke.srm"'
+if [ "$(printf '%s' "$saves" | grep -c 'slot 1.state')" = "0" ]; then
+    ok "deleted state absent"
+else
+    bad "deleted state absent"
+fi
+
+printf '==> ROM upload\n'
+upload=$(printf 'GBROM' | curl -fsS -X POST --data-binary @- \
+    "$BASE/api/upload?platform=gb&filename=Tetris%20(World).gb")
+check_contains "upload scanned" "$upload" '"scanned":true'
+check_contains "upload game count" "$upload" '"games":3'
+
+gb=$(curl -fsS "$BASE/api/games?platform=gb")
+check_contains "gb game indexed" "$gb" '"title":"Tetris"'
+check_contains "gb platform" "$gb" '"platform":"gb"'
+
+check_status "duplicate ROM rejected" 409 \
+    "$(printf 'GBROM' | curl -sS -o /dev/null -w '%{http_code}' -X POST \
+        --data-binary @- "$BASE/api/upload?platform=gb&filename=Tetris%20(World).gb")"
+
+printf '==> libraries\n'
+mkdir -p "$TMP/roms2/genesis"
+printf 'GENROM' > "$TMP/roms2/genesis/Sonic (USA).md"
+cat > "$TMP/roms2/gamelist.xml" <<'XML'
+<?xml version="1.0"?>
+<gameList>
+  <game>
+    <path>./genesis/Sonic (USA).md</path>
+    <name>Sonic</name>
+  </game>
+</gameList>
+XML
+curl -fsS -X POST \
+    "$BASE/api/libraries?name=Second&path=$TMP/roms2" >/dev/null
+libraries=$(curl -fsS "$BASE/api/libraries")
+check_contains "second library added" "$libraries" '"name":"Second"'
+sonic=$(curl -fsS "$BASE/api/games?q=sonic")
+check_contains "second library scanned" "$sonic" '"title":"Sonic"'
+library_id=$(printf '%s' "$sonic" | sed -n 's/.*"libraryId":\([0-9][0-9]*\).*/\1/p' | head -n 1)
+if [ -n "$library_id" ]; then
+    ok "library id extracted"
+else
+    bad "library id extracted"
+fi
+
+sonic_id=$(printf '%s' "$sonic" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' | head -n 1)
+curl -fsS -X POST \
+    "$BASE/api/games/$sonic_id/metadata?developer=Sega" >/dev/null
+if grep -q '<developer>Sega</developer>' "$TMP/roms2/gamelist.xml" &&
+   [ ! -f "$TMP/roms2/genesis/gamelist.xml" ]; then
+    ok "root gamelist updated in place"
+else
+    bad "root gamelist updated in place"
+    cat "$TMP/roms2/gamelist.xml" 2>/dev/null || true
+fi
+
+curl -fsS -X DELETE "$BASE/api/libraries/$library_id" >/dev/null
+libraries=$(curl -fsS "$BASE/api/libraries")
+if [ "$(printf '%s' "$libraries" | grep -c '"name":"Second"')" = "0" ]; then
+    ok "library removed"
+else
+    bad "library removed"
+fi
+sonic=$(curl -fsS "$BASE/api/games?q=sonic")
+check_contains "removed library games gone" "$sonic" '"total":0'
+
+printf '==> rescan\n'
+rescan=$(curl -fsS -X POST "$BASE/api/scan")
+check_contains "rescan ok" "$rescan" '"ok":true'
+check_contains "rescan count" "$rescan" '"games":3'
+detail=$(curl -fsS "$BASE/api/games/1")
+check_contains "metadata survives rescan" "$detail" '"rating":9.5'
+check_contains "uploaded art survives rescan" "$detail" '"box":true'
+
+printf '==> special characters\n'
+printf 'SPECIALROM' > "$TMP/roms/gb/Rock & Roll \"Live\" <GB>.gb"
+curl -fsS -X POST "$BASE/api/scan" >/dev/null
+special=$(curl -fsS "$BASE/api/games?q=Rock%20%26%20Roll")
+check_contains "special filename indexed" "$special" 'Rock & Roll'
+special_id=$(printf '%s' "$special" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' | head -n 1)
+if [ -n "$special_id" ]; then
+    ok "special game id extracted"
+else
+    bad "special game id extracted"
+fi
+curl -fsS -X POST \
+    "$BASE/api/games/$special_id/metadata?description=A%20%26%20B%20%3Ctag%3E%20%22quoted%22" \
+    >/dev/null
+if grep -q 'A &amp; B &lt;tag&gt; "quoted"' \
+    "$TMP/roms/gb/gamelist.xml"; then
+    ok "gamelist escapes special characters"
+else
+    bad "gamelist escapes special characters"
+    cat "$TMP/roms/gb/gamelist.xml" 2>/dev/null || true
+fi
+curl -fsS -X POST "$BASE/api/scan" >/dev/null
+special_detail=$(curl -fsS "$BASE/api/games/$special_id")
+check_contains "special characters survive rescan" "$special_detail" \
+    'A & B <tag> \"quoted\"'
+
+printf '==> root disc image detection\n'
+printf 'ISO9660..........PSP_GAME/SYSDIR/EBOOT.BIN' > "$TMP/roms/Fake PSP Game.iso"
+curl -fsS -X POST "$BASE/api/scan" >/dev/null
+iso=$(curl -fsS "$BASE/api/games?q=Fake%20PSP")
+check_contains "root ISO detected as PSP" "$iso" '"platform":"psp"'
+check_contains "root ISO core" "$iso" '"core":"psp"'
+check_contains "root ISO title" "$iso" '"title":"Fake PSP Game"'
+
+printf '==> damaged gamelist\n'
+printf '<gameList><game>' > "$TMP/roms/gb/gamelist.xml"
+curl -fsS -X POST \
+    "$BASE/api/games/$special_id/metadata?developer=BackupDev" >/dev/null
+if [ -f "$TMP/roms/gb/gamelist.xml.broken" ] &&
+   grep -q '<developer>BackupDev</developer>' \
+       "$TMP/roms/gb/gamelist.xml"; then
+    ok "damaged gamelist preserved and replaced"
+else
+    bad "damaged gamelist preserved and replaced"
+    ls -la "$TMP/roms/gb"
+fi
+
+printf '==> static files\n'
+check_status "index served" 200 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/")"
+check_status "play page served" 200 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/play/1")"
+check_status "play script served" 200 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/play.js")"
+check_status "path traversal rejected" 404 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/../Makefile")"
+check_contains "scripts revalidate" "$(curl -sSI "$BASE/app.js")" \
+    'Cache-Control: no-cache'
+
+printf '==> authentication\n'
+XDG_STATE_HOME="$TMP/state" XDG_CONFIG_HOME="$TMP/config" \
+    ./build/crom --library "Smoke=$TMP/roms" --host 127.0.0.1 \
+    --port "$AUTH_PORT" --password secret >"$TMP/auth.log" 2>&1 &
+AUTH_PID=$!
+
+if ! wait_for_server "$AUTH_BASE" "$AUTH_PID" ||
+   ! grep -q "listening on http://127.0.0.1:$AUTH_PORT" "$TMP/auth.log"; then
+    bad "auth server started"
+    cat "$TMP/auth.log"
+else
+    ok "auth server started"
+    check_status "auth required" 401 \
+        "$(curl -sS -o /dev/null -w '%{http_code}' "$AUTH_BASE/api/games")"
+    check_status "auth accepted" 200 \
+        "$(curl -sS -o /dev/null -w '%{http_code}' -u crom:secret "$AUTH_BASE/api/games")"
+    check_contains "config reports auth" \
+        "$(curl -fsS -u crom:secret "$AUTH_BASE/api/config")" '"auth":true'
+    check_status "wrong password rejected" 401 \
+        "$(curl -sS -o /dev/null -w '%{http_code}' -u crom:wrong "$AUTH_BASE/api/games")"
+fi
+
+stop_pid "$AUTH_PID"
+AUTH_PID=
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

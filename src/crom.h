@@ -1,0 +1,166 @@
+#ifndef CROM_H
+#define CROM_H
+
+#ifndef _XOPEN_SOURCE
+#define _XOPEN_SOURCE 700
+#endif
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include <stddef.h>
+#include <sqlite3.h>
+
+#define CROM_VERSION "0.1.0"
+#define CROM_PATH_MAX 4096
+#define CROM_MAX_LIBRARIES 64
+
+/* ---- dynamic string buffer ------------------------------------------- */
+
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+    int failed;
+} strbuf;
+
+void sb_init(strbuf *sb);
+void sb_free(strbuf *sb);
+void sb_reset(strbuf *sb);
+int sb_putc(strbuf *sb, char c);
+int sb_puts(strbuf *sb, const char *text);
+int sb_printf(strbuf *sb, const char *format, ...);
+int sb_json_string(strbuf *sb, const char *text);
+const char *sb_cstr(strbuf *sb);
+
+/* ---- models ---------------------------------------------------------- */
+
+typedef struct {
+    long id;
+    char name[160];
+    char path[CROM_PATH_MAX];
+} library_t;
+
+typedef struct {
+    long id;
+    long library_id;
+    char *platform;
+    char *path;       /* relative to the library root */
+    char *filename;
+    char *title;
+    char *sort_title;
+    char *region;
+    char *revision;
+    int disc;
+    int year;
+    long long size;
+    long long mtime;
+    char *box_art;    /* paths relative to the library root */
+    char *screenshot;
+    char *marquee;
+    char *fanart;
+    char *video;
+    char *description;
+    char *developer;
+    char *publisher;
+    char *genre;
+    char *players;
+    char *release_date;
+    double rating;
+    int has_rating;
+} game_t;
+
+void game_init(game_t *game);
+void game_free(game_t *game);
+
+/* ---- database -------------------------------------------------------- */
+
+typedef struct {
+    sqlite3 *db;
+    char state_dir[CROM_PATH_MAX];
+    char config_dir[CROM_PATH_MAX];
+    char db_path[CROM_PATH_MAX];
+} crom_db;
+
+int db_open(crom_db *database, char *error, size_t error_size);
+void db_close(crom_db *database);
+int db_sync_library(crom_db *database, const char *name, const char *path,
+                    long *id, int *created, char *error, size_t error_size);
+int db_remove_library(crom_db *database, long id);
+int db_begin_scan(crom_db *database, long library_id, long *scan_id,
+                  sqlite3_stmt **statement, char *error, size_t error_size);
+int db_write_game(sqlite3_stmt *statement, long library_id, long scan_id,
+                  const game_t *game);
+int db_end_scan(crom_db *database, sqlite3_stmt *statement, long library_id,
+                long scan_id, char *error, size_t error_size);
+int db_abort_scan(crom_db *database, sqlite3_stmt *statement);
+int db_get_game(crom_db *database, long id, game_t *game,
+                char *error, size_t error_size);
+int db_game_exists(crom_db *database, long id);
+int db_games_json(crom_db *database, const char *platform, const char *query,
+                  int favorite, const char *status, long library_id,
+                  const char *sort, int limit, int offset, strbuf *out,
+                  char *error, size_t error_size);
+int db_platforms_json(crom_db *database, strbuf *out, char *error,
+                      size_t error_size);
+int db_game_json(crom_db *database, long id, strbuf *out, char *error,
+                 size_t error_size);
+int db_update_user(crom_db *database, long game_id, const char *favorite,
+                   const char *status, const char *rating, const char *notes,
+                   int mark_played, char *error, size_t error_size);
+int db_update_metadata(crom_db *database, long game_id, const game_t *metadata,
+                       char *error, size_t error_size);
+int db_list_saves(crom_db *database, long game_id, strbuf *out, char *error,
+                  size_t error_size);
+int db_add_save(crom_db *database, long game_id, const char *kind,
+                const char *filename, long long size, char *error,
+                size_t error_size);
+int db_remove_save(crom_db *database, long game_id, const char *kind,
+                   const char *filename, char *error, size_t error_size);
+int db_get_save(crom_db *database, long game_id, const char *kind,
+                const char *filename, long long *size,
+                long long *updated_at);
+int db_library_game_count(crom_db *database, long library_id, long *count);
+int db_libraries_json(crom_db *database, strbuf *out, char *error,
+                      size_t error_size);
+
+/* ---- scanner --------------------------------------------------------- */
+
+int scan_library(crom_db *database, long library_id, const char *root,
+                 long *games, char *error, size_t error_size);
+char *metadata_sort_title(const char *title);
+int metadata_year_from_date(const char *text);
+
+/* ---- gamelist -------------------------------------------------------- */
+
+/* Write or update this game's entry in the ROM folder's gamelist.xml.
+   Artwork paths in game are relative to the library root. */
+int gamelist_write_game(const char *library_root, const game_t *game,
+                        char *error, size_t error_size);
+const char *gamelist_media_dir(const char *kind);
+
+/* ---- platforms ------------------------------------------------------- */
+
+const char *platform_name(const char *slug);
+const char *platform_core(const char *slug);
+const char *platform_slug_for_dir(const char *dirname);
+const char *platform_slug_for_ext(const char *extension);
+int platform_valid(const char *slug);
+int platform_rom_extension(const char *extension, int has_folder_platform);
+int platform_json_all(strbuf *out);
+size_t platform_total(void);
+const char *platform_slug_at(size_t index);
+
+/* ---- utilities ------------------------------------------------------- */
+
+int make_path(const char *base, const char *relative, char *out,
+              size_t capacity);
+int path_within(const char *root, const char *candidate);
+int mkdir_p(const char *path, char *error, size_t error_size);
+char *read_file(const char *path, size_t *size);
+int write_file_atomic(const char *path, const char *data, size_t size);
+void sanitize_filename(const char *input, char *out, size_t capacity);
+const char *mime_type(const char *path);
+const char *content_type_for_rom(const char *path);
+
+#endif

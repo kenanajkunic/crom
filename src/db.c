@@ -1,0 +1,1316 @@
+#include "crom.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#define GAME_COLUMNS \
+    "g.id,l.name,g.platform,g.path,g.filename,g.title,g.region,g.revision," \
+    "g.disc,g.year,g.size,g.box_art,g.screenshot,g.marquee,g.fanart,g.video," \
+    "g.description,g.developer,g.publisher,g.genre,g.players,g.release_date," \
+    "g.rating,COALESCE(u.favorite,0),COALESCE(u.status,'unplayed'),u.rating," \
+    "COALESCE(u.notes,''),COALESCE(u.play_count,0)," \
+    "COALESCE(u.play_seconds,0),COALESCE(u.last_played,0)," \
+    "(SELECT COUNT(*) FROM saves s WHERE s.game_id=g.id),g.library_id"
+
+#define GAME_FROM \
+    " FROM games g JOIN libraries l ON l.id=g.library_id" \
+    " LEFT JOIN user_data u ON u.game_id=g.id"
+
+static void set_error(char *error, size_t size, const char *message)
+{
+    if (error && size)
+        snprintf(error, size, "%s", message);
+}
+
+static void set_db_error(char *error, size_t size, sqlite3 *database,
+                         const char *prefix)
+{
+    if (error && size)
+        snprintf(error, size, "%s: %s", prefix, sqlite3_errmsg(database));
+}
+
+static int character_dir(const char *environment, const char *fallback_suffix,
+                         char *out, size_t capacity)
+{
+    const char *base = getenv(environment);
+    char fallback[CROM_PATH_MAX];
+    if (!base || !*base) {
+        const char *home = getenv("HOME");
+        if (!home || !*home)
+            return -1;
+        int written = snprintf(fallback, sizeof(fallback), "%s/%s", home,
+                               fallback_suffix);
+        if (written < 0 || (size_t)written >= sizeof(fallback))
+            return -1;
+        base = fallback;
+    }
+    int written = snprintf(out, capacity, "%s/crom", base);
+    return written >= 0 && (size_t)written < capacity ? 0 : -1;
+}
+
+static const char *schema =
+    "PRAGMA journal_mode=WAL;"
+    "PRAGMA synchronous=NORMAL;"
+    "PRAGMA foreign_keys=ON;"
+    "CREATE TABLE IF NOT EXISTS libraries("
+    " id INTEGER PRIMARY KEY,"
+    " name TEXT NOT NULL UNIQUE,"
+    " path TEXT NOT NULL UNIQUE,"
+    " scan_id INTEGER NOT NULL DEFAULT 0,"
+    " scanned_at INTEGER NOT NULL DEFAULT 0);"
+    "CREATE TABLE IF NOT EXISTS games("
+    " id INTEGER PRIMARY KEY,"
+    " library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,"
+    " platform TEXT NOT NULL,"
+    " path TEXT NOT NULL,"
+    " filename TEXT NOT NULL,"
+    " title TEXT NOT NULL,"
+    " sort_title TEXT NOT NULL,"
+    " region TEXT,"
+    " revision TEXT,"
+    " disc INTEGER NOT NULL DEFAULT 0,"
+    " year INTEGER,"
+    " size INTEGER NOT NULL DEFAULT 0,"
+    " mtime INTEGER NOT NULL DEFAULT 0,"
+    " box_art TEXT,"
+    " screenshot TEXT,"
+    " marquee TEXT,"
+    " fanart TEXT,"
+    " video TEXT,"
+    " description TEXT,"
+    " developer TEXT,"
+    " publisher TEXT,"
+    " genre TEXT,"
+    " players TEXT,"
+    " release_date TEXT,"
+    " rating REAL,"
+    " scan_id INTEGER NOT NULL DEFAULT 0,"
+    " UNIQUE(library_id,path));"
+    "CREATE INDEX IF NOT EXISTS games_platform ON games(platform);"
+    "CREATE INDEX IF NOT EXISTS games_library ON games(library_id);"
+    "CREATE INDEX IF NOT EXISTS games_sort ON games(sort_title COLLATE NOCASE);"
+    "CREATE TABLE IF NOT EXISTS user_data("
+    " game_id INTEGER PRIMARY KEY REFERENCES games(id) ON DELETE CASCADE,"
+    " favorite INTEGER NOT NULL DEFAULT 0,"
+    " status TEXT NOT NULL DEFAULT 'unplayed',"
+    " rating INTEGER,"
+    " notes TEXT,"
+    " play_count INTEGER NOT NULL DEFAULT 0,"
+    " play_seconds INTEGER NOT NULL DEFAULT 0,"
+    " last_played INTEGER);"
+    "CREATE TABLE IF NOT EXISTS saves("
+    " game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,"
+    " kind TEXT NOT NULL,"
+    " filename TEXT NOT NULL,"
+    " size INTEGER NOT NULL DEFAULT 0,"
+    " updated_at INTEGER NOT NULL DEFAULT 0,"
+    " PRIMARY KEY(game_id,kind,filename));"
+    "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);"
+    "PRAGMA user_version=1;";
+
+int db_open(crom_db *database, char *error, size_t error_size)
+{
+    memset(database, 0, sizeof(*database));
+    if (character_dir("XDG_STATE_HOME", ".local/state", database->state_dir,
+                      sizeof(database->state_dir)) != 0 ||
+        character_dir("XDG_CONFIG_HOME", ".config", database->config_dir,
+                      sizeof(database->config_dir)) != 0) {
+        set_error(error, error_size, "cannot locate home directory");
+        return -1;
+    }
+    if (mkdir_p(database->state_dir, error, error_size) != 0)
+        return -1;
+    if (mkdir_p(database->config_dir, error, error_size) != 0)
+        return -1;
+    int written = snprintf(database->db_path, sizeof(database->db_path),
+                           "%s/crom.db", database->state_dir);
+    if (written < 0 || (size_t)written >= sizeof(database->db_path)) {
+        set_error(error, error_size, "database path too long");
+        return -1;
+    }
+    int result = sqlite3_open_v2(database->db_path, &database->db,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
+        NULL);
+    if (result != SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot open database");
+        db_close(database);
+        return -1;
+    }
+    sqlite3_busy_timeout(database->db, 10000);
+    char *message = NULL;
+    if (sqlite3_exec(database->db, schema, NULL, NULL, &message) != SQLITE_OK) {
+        if (error && error_size)
+            snprintf(error, error_size, "cannot initialize database: %s",
+                     message ? message : sqlite3_errmsg(database->db));
+        sqlite3_free(message);
+        db_close(database);
+        return -1;
+    }
+    sqlite3_free(message);
+    return 0;
+}
+
+void db_close(crom_db *database)
+{
+    if (database->db) {
+        sqlite3_close(database->db);
+        database->db = NULL;
+    }
+}
+
+int db_sync_library(crom_db *database, const char *name, const char *path,
+                    long *id, int *created, char *error, size_t error_size)
+{
+    char canonical[CROM_PATH_MAX];
+    if (!realpath(path, canonical)) {
+        if (error && error_size)
+            snprintf(error, error_size, "cannot access %s: %s", path,
+                     strerror(errno));
+        return -1;
+    }
+    struct stat info;
+    if (stat(canonical, &info) != 0 || !S_ISDIR(info.st_mode)) {
+        if (error && error_size)
+            snprintf(error, error_size, "not a directory: %s", path);
+        return -1;
+    }
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "SELECT id,name FROM libraries WHERE path=?1", -1, &statement,
+            NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot read libraries");
+        return -1;
+    }
+    sqlite3_bind_text(statement, 1, canonical, -1, SQLITE_TRANSIENT);
+    int step = sqlite3_step(statement);
+    long existing_id = 0;
+    char existing_name[160] = {0};
+    if (step == SQLITE_ROW) {
+        existing_id = (long)sqlite3_column_int64(statement, 0);
+        const char *text = (const char *)sqlite3_column_text(statement, 1);
+        if (text)
+            snprintf(existing_name, sizeof(existing_name), "%s", text);
+    }
+    sqlite3_finalize(statement);
+    if (step != SQLITE_ROW && step != SQLITE_DONE) {
+        set_db_error(error, error_size, database->db, "cannot read libraries");
+        return -1;
+    }
+    if (existing_id) {
+        if (strcmp(existing_name, name) != 0) {
+            sqlite3_stmt *update = NULL;
+            if (sqlite3_prepare_v2(database->db,
+                    "UPDATE libraries SET name=?1 WHERE id=?2", -1, &update,
+                    NULL) != SQLITE_OK) {
+                set_db_error(error, error_size, database->db,
+                             "cannot update library");
+                return -1;
+            }
+            sqlite3_bind_text(update, 1, name, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(update, 2, existing_id);
+            int result = sqlite3_step(update);
+            sqlite3_finalize(update);
+            if (result != SQLITE_DONE) {
+                set_db_error(error, error_size, database->db,
+                             "cannot rename library");
+                return -1;
+            }
+        }
+        if (id)
+            *id = existing_id;
+        if (created)
+            *created = 0;
+        return 0;
+    }
+    if (sqlite3_prepare_v2(database->db,
+            "INSERT INTO libraries(name,path) VALUES(?1,?2)", -1, &statement,
+            NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot add library");
+        return -1;
+    }
+    sqlite3_bind_text(statement, 1, name, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 2, canonical, -1, SQLITE_TRANSIENT);
+    int result = sqlite3_step(statement);
+    sqlite3_finalize(statement);
+    if (result != SQLITE_DONE) {
+        if (error && error_size)
+            snprintf(error, error_size, "cannot add library: %s",
+                     sqlite3_errmsg(database->db));
+        return -1;
+    }
+    if (id)
+        *id = (long)sqlite3_last_insert_rowid(database->db);
+    if (created)
+        *created = 1;
+    return 0;
+}
+
+int db_remove_library(crom_db *database, long id)
+{
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "DELETE FROM libraries WHERE id=?1", -1, &statement, NULL) !=
+        SQLITE_OK)
+        return -1;
+    sqlite3_bind_int64(statement, 1, id);
+    int result = sqlite3_step(statement);
+    sqlite3_finalize(statement);
+    return result == SQLITE_DONE ? 0 : -1;
+}
+
+int db_begin_scan(crom_db *database, long library_id, long *scan_id,
+                  sqlite3_stmt **statement, char *error, size_t error_size)
+{
+    if (sqlite3_exec(database->db, "BEGIN IMMEDIATE", NULL, NULL, NULL) !=
+        SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot start scan");
+        return -1;
+    }
+    sqlite3_stmt *read = NULL;
+    long current = 0;
+    if (sqlite3_prepare_v2(database->db,
+            "SELECT scan_id FROM libraries WHERE id=?1", -1, &read, NULL) !=
+        SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot read scan state");
+        sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);
+        return -1;
+    }
+    sqlite3_bind_int64(read, 1, library_id);
+    if (sqlite3_step(read) == SQLITE_ROW)
+        current = (long)sqlite3_column_int64(read, 0);
+    sqlite3_finalize(read);
+    long next = current + 1;
+    sqlite3_stmt *update = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "UPDATE libraries SET scan_id=?1,scanned_at=?2 WHERE id=?3", -1,
+            &update, NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot update scan state");
+        sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);
+        return -1;
+    }
+    sqlite3_bind_int64(update, 1, next);
+    sqlite3_bind_int64(update, 2, (sqlite3_int64)time(NULL));
+    sqlite3_bind_int64(update, 3, library_id);
+    int result = sqlite3_step(update);
+    sqlite3_finalize(update);
+    if (result != SQLITE_DONE) {
+        set_db_error(error, error_size, database->db, "cannot update scan state");
+        sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);
+        return -1;
+    }
+    const char *sql =
+        "INSERT INTO games(library_id,platform,path,filename,title,sort_title,"
+        "region,revision,disc,year,size,mtime,box_art,screenshot,marquee,"
+        "fanart,video,description,developer,publisher,genre,players,"
+        "release_date,rating,scan_id)"
+        " VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,"
+        "?17,?18,?19,?20,?21,?22,?23,?24,?25)"
+        " ON CONFLICT(library_id,path) DO UPDATE SET"
+        " platform=excluded.platform,filename=excluded.filename,"
+        " title=excluded.title,sort_title=excluded.sort_title,"
+        " region=excluded.region,revision=excluded.revision,disc=excluded.disc,"
+        " year=excluded.year,size=excluded.size,mtime=excluded.mtime,"
+        " box_art=excluded.box_art,screenshot=excluded.screenshot,"
+        " marquee=excluded.marquee,fanart=excluded.fanart,video=excluded.video,"
+        " description=excluded.description,developer=excluded.developer,"
+        " publisher=excluded.publisher,genre=excluded.genre,"
+        " players=excluded.players,release_date=excluded.release_date,"
+        " rating=excluded.rating,scan_id=excluded.scan_id";
+    if (sqlite3_prepare_v2(database->db, sql, -1, statement, NULL) !=
+        SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot prepare scan");
+        sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);
+        return -1;
+    }
+    if (scan_id)
+        *scan_id = next;
+    return 0;
+}
+
+static void bind_optional_text(sqlite3_stmt *statement, int index,
+                               const char *value)
+{
+    if (value && *value)
+        sqlite3_bind_text(statement, index, value, -1, SQLITE_TRANSIENT);
+    else
+        sqlite3_bind_null(statement, index);
+}
+
+static void bind_optional_number(sqlite3_stmt *statement, int index,
+                                 long long value)
+{
+    if (value)
+        sqlite3_bind_int64(statement, index, value);
+    else
+        sqlite3_bind_null(statement, index);
+}
+
+int db_write_game(sqlite3_stmt *statement, long library_id, long scan_id,
+                  const game_t *game)
+{
+    sqlite3_reset(statement);
+    sqlite3_clear_bindings(statement);
+    sqlite3_bind_int64(statement, 1, library_id);
+    sqlite3_bind_text(statement, 2, game->platform ? game->platform : "unknown",
+                      -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 3, game->path ? game->path : "", -1,
+                      SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 4, game->filename ? game->filename : "", -1,
+                      SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 5, game->title ? game->title : "", -1,
+                      SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 6, game->sort_title ? game->sort_title : "",
+                      -1, SQLITE_TRANSIENT);
+    bind_optional_text(statement, 7, game->region);
+    bind_optional_text(statement, 8, game->revision);
+    sqlite3_bind_int(statement, 9, game->disc);
+    bind_optional_number(statement, 10, game->year);
+    sqlite3_bind_int64(statement, 11, game->size);
+    sqlite3_bind_int64(statement, 12, game->mtime);
+    bind_optional_text(statement, 13, game->box_art);
+    bind_optional_text(statement, 14, game->screenshot);
+    bind_optional_text(statement, 15, game->marquee);
+    bind_optional_text(statement, 16, game->fanart);
+    bind_optional_text(statement, 17, game->video);
+    bind_optional_text(statement, 18, game->description);
+    bind_optional_text(statement, 19, game->developer);
+    bind_optional_text(statement, 20, game->publisher);
+    bind_optional_text(statement, 21, game->genre);
+    bind_optional_text(statement, 22, game->players);
+    bind_optional_text(statement, 23, game->release_date);
+    if (game->has_rating)
+        sqlite3_bind_double(statement, 24, game->rating);
+    else
+        sqlite3_bind_null(statement, 24);
+    sqlite3_bind_int64(statement, 25, scan_id);
+    return sqlite3_step(statement) == SQLITE_DONE ? 0 : -1;
+}
+
+int db_end_scan(crom_db *database, sqlite3_stmt *statement, long library_id,
+                long scan_id, char *error, size_t error_size)
+{
+    sqlite3_finalize(statement);
+    sqlite3_stmt *cleanup = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "DELETE FROM games WHERE library_id=?1 AND scan_id<>?2", -1,
+            &cleanup, NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot clean index");
+        sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);
+        return -1;
+    }
+    sqlite3_bind_int64(cleanup, 1, library_id);
+    sqlite3_bind_int64(cleanup, 2, scan_id);
+    int result = sqlite3_step(cleanup);
+    sqlite3_finalize(cleanup);
+    if (result != SQLITE_DONE) {
+        set_db_error(error, error_size, database->db, "cannot clean index");
+        sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);
+        return -1;
+    }
+    sqlite3_stmt *stamp = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "UPDATE libraries SET scanned_at=?1 WHERE id=?2", -1, &stamp,
+            NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot finish scan");
+        sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);
+        return -1;
+    }
+    sqlite3_bind_int64(stamp, 1, (sqlite3_int64)time(NULL));
+    sqlite3_bind_int64(stamp, 2, library_id);
+    result = sqlite3_step(stamp);
+    sqlite3_finalize(stamp);
+    if (result != SQLITE_DONE) {
+        set_db_error(error, error_size, database->db, "cannot finish scan");
+        sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);
+        return -1;
+    }
+    if (sqlite3_exec(database->db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot commit scan");
+        sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);
+        return -1;
+    }
+    return 0;
+}
+
+int db_abort_scan(crom_db *database, sqlite3_stmt *statement)
+{
+    if (statement)
+        sqlite3_finalize(statement);
+    sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);
+    return 0;
+}
+
+static char *column_dup(sqlite3_stmt *statement, int column)
+{
+    const unsigned char *text = sqlite3_column_text(statement, column);
+    return text ? strdup((const char *)text) : NULL;
+}
+
+void game_init(game_t *game)
+{
+    memset(game, 0, sizeof(*game));
+}
+
+void game_free(game_t *game)
+{
+    free(game->platform);
+    free(game->path);
+    free(game->filename);
+    free(game->title);
+    free(game->sort_title);
+    free(game->region);
+    free(game->revision);
+    free(game->box_art);
+    free(game->screenshot);
+    free(game->marquee);
+    free(game->fanart);
+    free(game->video);
+    free(game->description);
+    free(game->developer);
+    free(game->publisher);
+    free(game->genre);
+    free(game->players);
+    free(game->release_date);
+    memset(game, 0, sizeof(*game));
+}
+
+int db_get_game(crom_db *database, long id, game_t *game,
+                char *error, size_t error_size)
+{
+    game_init(game);
+    sqlite3_stmt *statement = NULL;
+    const char *sql =
+        "SELECT platform,path,filename,title,sort_title,region,revision,disc,"
+        "year,size,mtime,box_art,screenshot,marquee,fanart,video,description,"
+        "developer,publisher,genre,players,release_date,rating,library_id"
+        " FROM games WHERE id=?1";
+    if (sqlite3_prepare_v2(database->db, sql, -1, &statement, NULL) !=
+        SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot read game");
+        return -1;
+    }
+    sqlite3_bind_int64(statement, 1, id);
+    int step = sqlite3_step(statement);
+    if (step == SQLITE_DONE) {
+        sqlite3_finalize(statement);
+        return 1;
+    }
+    if (step != SQLITE_ROW) {
+        set_db_error(error, error_size, database->db, "cannot read game");
+        sqlite3_finalize(statement);
+        return -1;
+    }
+    game->id = id;
+    game->platform = column_dup(statement, 0);
+    game->path = column_dup(statement, 1);
+    game->filename = column_dup(statement, 2);
+    game->title = column_dup(statement, 3);
+    game->sort_title = column_dup(statement, 4);
+    game->region = column_dup(statement, 5);
+    game->revision = column_dup(statement, 6);
+    game->disc = sqlite3_column_int(statement, 7);
+    game->year = sqlite3_column_int(statement, 8);
+    game->size = sqlite3_column_int64(statement, 9);
+    game->mtime = sqlite3_column_int64(statement, 10);
+    game->box_art = column_dup(statement, 11);
+    game->screenshot = column_dup(statement, 12);
+    game->marquee = column_dup(statement, 13);
+    game->fanart = column_dup(statement, 14);
+    game->video = column_dup(statement, 15);
+    game->description = column_dup(statement, 16);
+    game->developer = column_dup(statement, 17);
+    game->publisher = column_dup(statement, 18);
+    game->genre = column_dup(statement, 19);
+    game->players = column_dup(statement, 20);
+    game->release_date = column_dup(statement, 21);
+    if (sqlite3_column_type(statement, 22) != SQLITE_NULL) {
+        game->rating = sqlite3_column_double(statement, 22);
+        game->has_rating = 1;
+    }
+    game->library_id = (long)sqlite3_column_int64(statement, 23);
+    sqlite3_finalize(statement);
+    return 0;
+}
+
+int db_game_exists(crom_db *database, long id)
+{
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "SELECT 1 FROM games WHERE id=?1", -1, &statement, NULL) !=
+        SQLITE_OK)
+        return 0;
+    sqlite3_bind_int64(statement, 1, id);
+    int exists = sqlite3_step(statement) == SQLITE_ROW;
+    sqlite3_finalize(statement);
+    return exists;
+}
+
+static void append_json_text(strbuf *out, sqlite3_stmt *statement, int column)
+{
+    if (sqlite3_column_type(statement, column) == SQLITE_NULL)
+        sb_puts(out, "null");
+    else
+        sb_json_string(out, (const char *)sqlite3_column_text(statement, column));
+}
+
+static void append_game_row(strbuf *out, sqlite3_stmt *statement, int detail)
+{
+    long id = (long)sqlite3_column_int64(statement, 0);
+    const char *platform = (const char *)sqlite3_column_text(statement, 2);
+    sb_puts(out, "{\"id\":");
+    sb_printf(out, "%ld", id);
+    sb_puts(out, ",\"library\":");
+    append_json_text(out, statement, 1);
+    sb_puts(out, ",\"libraryId\":");
+    sb_printf(out, "%ld", (long)sqlite3_column_int64(statement, 31));
+    sb_puts(out, ",\"platform\":");
+    append_json_text(out, statement, 2);
+    sb_puts(out, ",\"platformName\":");
+    sb_json_string(out, platform_name(platform));
+    sb_puts(out, ",\"path\":");
+    append_json_text(out, statement, 3);
+    sb_puts(out, ",\"filename\":");
+    append_json_text(out, statement, 4);
+    sb_puts(out, ",\"title\":");
+    append_json_text(out, statement, 5);
+    sb_puts(out, ",\"region\":");
+    append_json_text(out, statement, 6);
+    sb_puts(out, ",\"revision\":");
+    append_json_text(out, statement, 7);
+    sb_puts(out, ",\"disc\":");
+    sb_printf(out, "%d", sqlite3_column_int(statement, 8));
+    sb_puts(out, ",\"year\":");
+    if (sqlite3_column_type(statement, 9) == SQLITE_NULL)
+        sb_puts(out, "null");
+    else
+        sb_printf(out, "%d", sqlite3_column_int(statement, 9));
+    sb_puts(out, ",\"size\":");
+    sb_printf(out, "%lld", (long long)sqlite3_column_int64(statement, 10));
+    sb_puts(out, ",\"art\":{\"box\":");
+    sb_puts(out, sqlite3_column_type(statement, 11) == SQLITE_NULL ? "false" : "true");
+    sb_puts(out, ",\"screenshot\":");
+    sb_puts(out, sqlite3_column_type(statement, 12) == SQLITE_NULL ? "false" : "true");
+    sb_puts(out, ",\"marquee\":");
+    sb_puts(out, sqlite3_column_type(statement, 13) == SQLITE_NULL ? "false" : "true");
+    sb_puts(out, ",\"fanart\":");
+    sb_puts(out, sqlite3_column_type(statement, 14) == SQLITE_NULL ? "false" : "true");
+    sb_puts(out, ",\"video\":");
+    sb_puts(out, sqlite3_column_type(statement, 15) == SQLITE_NULL ? "false" : "true");
+    sb_putc(out, '}');
+    if (detail) {
+        sb_puts(out, ",\"description\":");
+        append_json_text(out, statement, 16);
+        sb_puts(out, ",\"developer\":");
+        append_json_text(out, statement, 17);
+        sb_puts(out, ",\"publisher\":");
+        append_json_text(out, statement, 18);
+        sb_puts(out, ",\"genre\":");
+        append_json_text(out, statement, 19);
+        sb_puts(out, ",\"players\":");
+        append_json_text(out, statement, 20);
+        sb_puts(out, ",\"releaseDate\":");
+        append_json_text(out, statement, 21);
+    }
+    sb_puts(out, ",\"rating\":");
+    if (sqlite3_column_type(statement, 22) == SQLITE_NULL)
+        sb_puts(out, "null");
+    else
+        sb_printf(out, "%.2f", sqlite3_column_double(statement, 22));
+    sb_puts(out, ",\"favorite\":");
+    sb_puts(out, sqlite3_column_int(statement, 23) ? "true" : "false");
+    sb_puts(out, ",\"status\":");
+    append_json_text(out, statement, 24);
+    sb_puts(out, ",\"userRating\":");
+    if (sqlite3_column_type(statement, 25) == SQLITE_NULL)
+        sb_puts(out, "null");
+    else
+        sb_printf(out, "%d", sqlite3_column_int(statement, 25));
+    sb_puts(out, ",\"notes\":");
+    append_json_text(out, statement, 26);
+    sb_puts(out, ",\"playCount\":");
+    sb_printf(out, "%d", sqlite3_column_int(statement, 27));
+    sb_puts(out, ",\"playSeconds\":");
+    sb_printf(out, "%lld", (long long)sqlite3_column_int64(statement, 28));
+    sb_puts(out, ",\"lastPlayed\":");
+    sb_printf(out, "%lld", (long long)sqlite3_column_int64(statement, 29));
+    sb_puts(out, ",\"saveCount\":");
+    sb_printf(out, "%d", sqlite3_column_int(statement, 30));
+    sb_puts(out, ",\"core\":");
+    const char *core = platform_core(platform);
+    if (core)
+        sb_json_string(out, core);
+    else
+        sb_puts(out, "null");
+    sb_puts(out, ",\"playUrl\":\"/play/");
+    sb_printf(out, "%ld", id);
+    sb_puts(out, "\",\"downloadUrl\":\"/api/games/");
+    sb_printf(out, "%ld", id);
+    sb_puts(out, "/rom\"}");
+}
+
+struct binding {
+    int is_integer;
+    long long integer;
+    const char *text;
+};
+
+static int append_filters(strbuf *where, struct binding *bindings,
+                          int *binding_count, const char *platform,
+                          const char *query, int favorite, const char *status,
+                          long library_id)
+{
+    int first = 1;
+#define ADD_CONDITION(condition) do { \
+    sb_puts(where, first ? " WHERE " : " AND "); \
+    sb_puts(where, condition); \
+    first = 0; \
+} while (0)
+    if (platform && *platform) {
+        ADD_CONDITION("g.platform=?");
+        bindings[*binding_count].is_integer = 0;
+        bindings[*binding_count].text = platform;
+        ++*binding_count;
+    }
+    if (query && *query) {
+        ADD_CONDITION("(instr(lower(g.title),lower(?))>0 OR "
+                      "instr(lower(g.filename),lower(?))>0)");
+        bindings[*binding_count].is_integer = 0;
+        bindings[*binding_count].text = query;
+        ++*binding_count;
+        bindings[*binding_count].is_integer = 0;
+        bindings[*binding_count].text = query;
+        ++*binding_count;
+    }
+    if (favorite) {
+        ADD_CONDITION("COALESCE(u.favorite,0)=1");
+    }
+    if (status && *status) {
+        ADD_CONDITION("COALESCE(u.status,'unplayed')=?");
+        bindings[*binding_count].is_integer = 0;
+        bindings[*binding_count].text = status;
+        ++*binding_count;
+    }
+    if (library_id > 0) {
+        ADD_CONDITION("g.library_id=?");
+        bindings[*binding_count].is_integer = 1;
+        bindings[*binding_count].integer = library_id;
+        ++*binding_count;
+    }
+#undef ADD_CONDITION
+    return 0;
+}
+
+static void bind_all(sqlite3_stmt *statement, struct binding *bindings,
+                     int count)
+{
+    for (int i = 0; i < count; ++i) {
+        if (bindings[i].is_integer)
+            sqlite3_bind_int64(statement, i + 1, bindings[i].integer);
+        else
+            sqlite3_bind_text(statement, i + 1, bindings[i].text, -1,
+                              SQLITE_TRANSIENT);
+    }
+}
+
+int db_games_json(crom_db *database, const char *platform, const char *query,
+                  int favorite, const char *status, long library_id,
+                  const char *sort, int limit, int offset, strbuf *out,
+                  char *error, size_t error_size)
+{
+    strbuf where;
+    sb_init(&where);
+    struct binding bindings[16];
+    int binding_count = 0;
+    memset(bindings, 0, sizeof(bindings));
+    append_filters(&where, bindings, &binding_count, platform, query, favorite,
+                   status, library_id);
+    long long total = 0;
+    {
+        strbuf sql;
+        sb_init(&sql);
+        sb_puts(&sql, "SELECT COUNT(*)");
+        sb_puts(&sql, GAME_FROM);
+        sb_puts(&sql, sb_cstr(&where));
+        sqlite3_stmt *count_statement = NULL;
+        if (sqlite3_prepare_v2(database->db, sb_cstr(&sql), -1, &count_statement,
+                               NULL) != SQLITE_OK) {
+            set_db_error(error, error_size, database->db, "cannot count games");
+            sb_free(&sql);
+            sb_free(&where);
+            return -1;
+        }
+        bind_all(count_statement, bindings, binding_count);
+        if (sqlite3_step(count_statement) == SQLITE_ROW)
+            total = (long long)sqlite3_column_int64(count_statement, 0);
+        sqlite3_finalize(count_statement);
+        sb_free(&sql);
+    }
+    if (limit <= 0)
+        limit = 60;
+    if (limit > 1000)
+        limit = 1000;
+    if (offset < 0)
+        offset = 0;
+    strbuf sql;
+    sb_init(&sql);
+    sb_puts(&sql, "SELECT ");
+    sb_puts(&sql, GAME_COLUMNS);
+    sb_puts(&sql, GAME_FROM);
+    sb_puts(&sql, sb_cstr(&where));
+    const char *order = " ORDER BY g.sort_title COLLATE NOCASE,g.title COLLATE NOCASE";
+    if (sort) {
+        if (strcmp(sort, "year") == 0)
+            order = " ORDER BY g.year IS NULL,g.year DESC,"
+                    "g.sort_title COLLATE NOCASE";
+        else if (strcmp(sort, "rating") == 0)
+            order = " ORDER BY g.rating IS NULL,g.rating DESC,"
+                    "g.sort_title COLLATE NOCASE";
+        else if (strcmp(sort, "recent") == 0)
+            order = " ORDER BY COALESCE(u.last_played,0) DESC,"
+                    "g.sort_title COLLATE NOCASE";
+        else if (strcmp(sort, "added") == 0)
+            order = " ORDER BY g.id DESC";
+        else if (strcmp(sort, "size") == 0)
+            order = " ORDER BY g.size DESC";
+    }
+    sb_puts(&sql, order);
+    sb_puts(&sql, " LIMIT ? OFFSET ?");
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db, sb_cstr(&sql), -1, &statement, NULL) !=
+        SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot read games");
+        sb_free(&sql);
+        sb_free(&where);
+        return -1;
+    }
+    bind_all(statement, bindings, binding_count);
+    sqlite3_bind_int(statement, binding_count + 1, limit);
+    sqlite3_bind_int(statement, binding_count + 2, offset);
+    sb_puts(out, "{\"total\":");
+    sb_printf(out, "%lld,\"offset\":%d,\"limit\":%d,\"games\":[", total,
+              offset, limit);
+    int first = 1;
+    int step;
+    while ((step = sqlite3_step(statement)) == SQLITE_ROW) {
+        if (!first)
+            sb_putc(out, ',');
+        append_game_row(out, statement, 0);
+        first = 0;
+    }
+    sb_puts(out, "]}");
+    sqlite3_finalize(statement);
+    sb_free(&sql);
+    sb_free(&where);
+    if (step != SQLITE_DONE || out->failed) {
+        set_error(error, error_size, "cannot read games");
+        return -1;
+    }
+    return 0;
+}
+
+static int append_saves_array(crom_db *database, long game_id, strbuf *out,
+                              char *error, size_t error_size)
+{
+    sqlite3_stmt *statement = NULL;
+    const char *sql =
+        "SELECT kind,filename,size,updated_at FROM saves WHERE game_id=?1"
+        " ORDER BY kind,updated_at DESC,filename";
+    if (sqlite3_prepare_v2(database->db, sql, -1, &statement, NULL) !=
+        SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot read saves");
+        return -1;
+    }
+    sqlite3_bind_int64(statement, 1, game_id);
+    sb_putc(out, '[');
+    int first = 1;
+    int step;
+    while ((step = sqlite3_step(statement)) == SQLITE_ROW) {
+        if (!first)
+            sb_putc(out, ',');
+        sb_puts(out, "{\"kind\":");
+        append_json_text(out, statement, 0);
+        sb_puts(out, ",\"filename\":");
+        append_json_text(out, statement, 1);
+        sb_puts(out, ",\"size\":");
+        sb_printf(out, "%lld", (long long)sqlite3_column_int64(statement, 2));
+        sb_puts(out, ",\"updatedAt\":");
+        sb_printf(out, "%lld", (long long)sqlite3_column_int64(statement, 3));
+        sb_putc(out, '}');
+        first = 0;
+    }
+    sb_putc(out, ']');
+    sqlite3_finalize(statement);
+    return step == SQLITE_DONE ? 0 : -1;
+}
+
+int db_game_json(crom_db *database, long id, strbuf *out, char *error,
+                 size_t error_size)
+{
+    strbuf sql;
+    sb_init(&sql);
+    sb_puts(&sql, "SELECT ");
+    sb_puts(&sql, GAME_COLUMNS);
+    sb_puts(&sql, GAME_FROM " WHERE g.id=?1");
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db, sb_cstr(&sql), -1, &statement, NULL) !=
+        SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot read game");
+        sb_free(&sql);
+        return -1;
+    }
+    sb_free(&sql);
+    sqlite3_bind_int64(statement, 1, id);
+    int step = sqlite3_step(statement);
+    if (step == SQLITE_DONE) {
+        sqlite3_finalize(statement);
+        return 1;
+    }
+    if (step != SQLITE_ROW) {
+        set_db_error(error, error_size, database->db, "cannot read game");
+        sqlite3_finalize(statement);
+        return -1;
+    }
+    /* append_game_row closes its object; build the envelope around a
+       temporary object body instead. */
+    strbuf body;
+    sb_init(&body);
+    append_game_row(&body, statement, 1);
+    sqlite3_finalize(statement);
+    if (body.len < 2 || body.data[body.len - 1] != '}') {
+        sb_free(&body);
+        set_error(error, error_size, "cannot encode game");
+        return -1;
+    }
+    body.data[--body.len] = '\0';
+    sb_putc(out, '{');
+    sb_puts(out, body.data + 1);
+    sb_puts(out, ",\"saves\":");
+    if (append_saves_array(database, id, out, error, error_size) != 0) {
+        sb_free(&body);
+        return -1;
+    }
+    sb_putc(out, '}');
+    sb_free(&body);
+    return out->failed ? -1 : 0;
+}
+
+int db_platforms_json(crom_db *database, strbuf *out, char *error,
+                      size_t error_size)
+{
+    long total = 0, favorites = 0, playing = 0;
+    sqlite3_stmt *summary = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "SELECT COUNT(*),COALESCE(SUM(COALESCE(u.favorite,0)),0),"
+            "COALESCE(SUM(CASE WHEN u.status='playing' THEN 1 ELSE 0 END),0)"
+            " FROM games g LEFT JOIN user_data u ON u.game_id=g.id", -1,
+            &summary, NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot summarize games");
+        return -1;
+    }
+    if (sqlite3_step(summary) == SQLITE_ROW) {
+        total = (long)sqlite3_column_int64(summary, 0);
+        favorites = (long)sqlite3_column_int64(summary, 1);
+        playing = (long)sqlite3_column_int64(summary, 2);
+    }
+    sqlite3_finalize(summary);
+
+    sqlite3_stmt *counts = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "SELECT platform,COUNT(*) FROM games GROUP BY platform", -1,
+            &counts, NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot count platforms");
+        return -1;
+    }
+    struct platform_count {
+        char slug[64];
+        long count;
+    } found[128];
+    size_t found_count = 0;
+    int step;
+    while ((step = sqlite3_step(counts)) == SQLITE_ROW) {
+        const char *slug = (const char *)sqlite3_column_text(counts, 0);
+        if (found_count >= sizeof(found) / sizeof(found[0]))
+            continue;
+        snprintf(found[found_count].slug, sizeof(found[found_count].slug), "%s",
+                 slug ? slug : "");
+        found[found_count].count = (long)sqlite3_column_int64(counts, 1);
+        ++found_count;
+    }
+    sqlite3_finalize(counts);
+    if (step != SQLITE_DONE) {
+        set_error(error, error_size, "cannot count platforms");
+        return -1;
+    }
+
+    sb_puts(out, "{\"total\":");
+    sb_printf(out, "%ld,\"favorites\":%ld,\"playing\":%ld,\"platforms\":[",
+              total, favorites, playing);
+    int first = 1;
+    size_t emitted = 0;
+    for (size_t i = 0; i < platform_total(); ++i) {
+        const char *slug = platform_slug_at(i);
+        long count = 0;
+        for (size_t f = 0; f < found_count; ++f) {
+            if (strcmp(found[f].slug, slug) == 0) {
+                count = found[f].count;
+                break;
+            }
+        }
+        if (!first)
+            sb_putc(out, ',');
+        sb_puts(out, "{\"slug\":");
+        sb_json_string(out, slug);
+        sb_puts(out, ",\"name\":");
+        sb_json_string(out, platform_name(slug));
+        sb_puts(out, ",\"core\":");
+        const char *core = platform_core(slug);
+        if (core)
+            sb_json_string(out, core);
+        else
+            sb_puts(out, "null");
+        sb_puts(out, ",\"count\":");
+        sb_printf(out, "%ld", count);
+        sb_putc(out, '}');
+        first = 0;
+        ++emitted;
+    }
+    /* Include platforms discovered on disk that crom does not know yet. */
+    for (size_t f = 0; f < found_count; ++f) {
+        int known = 0;
+        for (size_t i = 0; i < platform_total(); ++i) {
+            if (strcmp(platform_slug_at(i), found[f].slug) == 0) {
+                known = 1;
+                break;
+            }
+        }
+        if (known)
+            continue;
+        if (!first)
+            sb_putc(out, ',');
+        sb_puts(out, "{\"slug\":");
+        sb_json_string(out, found[f].slug);
+        sb_puts(out, ",\"name\":");
+        sb_json_string(out, platform_name(found[f].slug));
+        sb_puts(out, ",\"core\":null,\"count\":");
+        sb_printf(out, "%ld", found[f].count);
+        sb_putc(out, '}');
+        first = 0;
+    }
+    (void)emitted;
+    sb_puts(out, "]}");
+    return out->failed ? -1 : 0;
+}
+
+static int ensure_user_row(crom_db *database, long game_id, char *error,
+                           size_t error_size)
+{
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "INSERT OR IGNORE INTO user_data(game_id) VALUES(?1)", -1,
+            &statement, NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot update game");
+        return -1;
+    }
+    sqlite3_bind_int64(statement, 1, game_id);
+    int result = sqlite3_step(statement);
+    sqlite3_finalize(statement);
+    if (result != SQLITE_DONE) {
+        set_db_error(error, error_size, database->db, "cannot update game");
+        return -1;
+    }
+    return 0;
+}
+
+static int valid_status(const char *status)
+{
+    static const char *statuses[] = {
+        "unplayed", "playing", "completed", "on_hold", "dropped", "replay",
+    };
+    for (size_t i = 0; i < sizeof(statuses) / sizeof(statuses[0]); ++i)
+        if (strcmp(status, statuses[i]) == 0)
+            return 1;
+    return 0;
+}
+
+int db_update_user(crom_db *database, long game_id, const char *favorite,
+                   const char *status, const char *rating, const char *notes,
+                   int mark_played, char *error, size_t error_size)
+{
+    if (!db_game_exists(database, game_id)) {
+        set_error(error, error_size, "game not found");
+        return 1;
+    }
+    if (status && *status && !valid_status(status)) {
+        set_error(error, error_size, "invalid status");
+        return 2;
+    }
+    if (ensure_user_row(database, game_id, error, error_size) != 0)
+        return -1;
+    if (favorite) {
+        int value = (*favorite == '1' || strcasecmp(favorite, "true") == 0);
+        sqlite3_stmt *statement = NULL;
+        if (sqlite3_prepare_v2(database->db,
+                "UPDATE user_data SET favorite=?1 WHERE game_id=?2", -1,
+                &statement, NULL) != SQLITE_OK)
+            return -1;
+        sqlite3_bind_int(statement, 1, value);
+        sqlite3_bind_int64(statement, 2, game_id);
+        sqlite3_step(statement);
+        sqlite3_finalize(statement);
+    }
+    if (status && *status) {
+        sqlite3_stmt *statement = NULL;
+        if (sqlite3_prepare_v2(database->db,
+                "UPDATE user_data SET status=?1 WHERE game_id=?2", -1,
+                &statement, NULL) != SQLITE_OK)
+            return -1;
+        sqlite3_bind_text(statement, 1, status, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(statement, 2, game_id);
+        sqlite3_step(statement);
+        sqlite3_finalize(statement);
+    }
+    if (rating) {
+        int value = atoi(rating);
+        if (value < 0)
+            value = 0;
+        if (value > 5)
+            value = 5;
+        sqlite3_stmt *statement = NULL;
+        if (sqlite3_prepare_v2(database->db,
+                "UPDATE user_data SET rating=?1 WHERE game_id=?2", -1,
+                &statement, NULL) != SQLITE_OK)
+            return -1;
+        if (value == 0)
+            sqlite3_bind_null(statement, 1);
+        else
+            sqlite3_bind_int(statement, 1, value);
+        sqlite3_bind_int64(statement, 2, game_id);
+        sqlite3_step(statement);
+        sqlite3_finalize(statement);
+    }
+    if (notes) {
+        sqlite3_stmt *statement = NULL;
+        if (sqlite3_prepare_v2(database->db,
+                "UPDATE user_data SET notes=?1 WHERE game_id=?2", -1,
+                &statement, NULL) != SQLITE_OK)
+            return -1;
+        sqlite3_bind_text(statement, 1, notes, (int)strlen(notes),
+                          SQLITE_TRANSIENT);
+        sqlite3_bind_int64(statement, 2, game_id);
+        sqlite3_step(statement);
+        sqlite3_finalize(statement);
+    }
+    if (mark_played) {
+        sqlite3_stmt *statement = NULL;
+        if (sqlite3_prepare_v2(database->db,
+                "UPDATE user_data SET play_count=play_count+1,"
+                "last_played=?1 WHERE game_id=?2", -1, &statement, NULL) !=
+            SQLITE_OK)
+            return -1;
+        sqlite3_bind_int64(statement, 1, (sqlite3_int64)time(NULL));
+        sqlite3_bind_int64(statement, 2, game_id);
+        sqlite3_step(statement);
+        sqlite3_finalize(statement);
+    }
+    return 0;
+}
+
+int db_update_metadata(crom_db *database, long game_id, const game_t *metadata,
+                       char *error, size_t error_size)
+{
+    if (!metadata || !metadata->title || !*metadata->title) {
+        set_error(error, error_size, "a title is required");
+        return 2;
+    }
+    sqlite3_stmt *statement = NULL;
+    const char *sql =
+        "UPDATE games SET platform=?1,title=?2,sort_title=?3,region=?4,"
+        "revision=?5,disc=?6,year=?7,box_art=?8,screenshot=?9,"
+        "marquee=?10,fanart=?11,video=?12,description=?13,developer=?14,"
+        "publisher=?15,genre=?16,players=?17,release_date=?18,rating=?19"
+        " WHERE id=?20";
+    if (sqlite3_prepare_v2(database->db, sql, -1, &statement, NULL) !=
+        SQLITE_OK) {
+        set_db_error(error, error_size, database->db,
+                     "cannot prepare metadata update");
+        return -1;
+    }
+    sqlite3_bind_text(statement, 1,
+                      metadata->platform ? metadata->platform : "unknown",
+                      -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 2, metadata->title, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 3,
+                      metadata->sort_title ? metadata->sort_title
+                                           : metadata->title,
+                      -1, SQLITE_TRANSIENT);
+    bind_optional_text(statement, 4, metadata->region);
+    bind_optional_text(statement, 5, metadata->revision);
+    sqlite3_bind_int(statement, 6, metadata->disc);
+    bind_optional_number(statement, 7, metadata->year);
+    bind_optional_text(statement, 8, metadata->box_art);
+    bind_optional_text(statement, 9, metadata->screenshot);
+    bind_optional_text(statement, 10, metadata->marquee);
+    bind_optional_text(statement, 11, metadata->fanart);
+    bind_optional_text(statement, 12, metadata->video);
+    bind_optional_text(statement, 13, metadata->description);
+    bind_optional_text(statement, 14, metadata->developer);
+    bind_optional_text(statement, 15, metadata->publisher);
+    bind_optional_text(statement, 16, metadata->genre);
+    bind_optional_text(statement, 17, metadata->players);
+    bind_optional_text(statement, 18, metadata->release_date);
+    if (metadata->has_rating)
+        sqlite3_bind_double(statement, 19, metadata->rating);
+    else
+        sqlite3_bind_null(statement, 19);
+    sqlite3_bind_int64(statement, 20, game_id);
+    int result = sqlite3_step(statement);
+    sqlite3_finalize(statement);
+    if (result != SQLITE_DONE) {
+        set_db_error(error, error_size, database->db,
+                     "cannot update metadata");
+        return -1;
+    }
+    if (sqlite3_changes(database->db) == 0) {
+        set_error(error, error_size, "game not found");
+        return 1;
+    }
+    return 0;
+}
+
+int db_list_saves(crom_db *database, long game_id, strbuf *out, char *error,
+                  size_t error_size)
+{
+    return append_saves_array(database, game_id, out, error, error_size);
+}
+
+int db_add_save(crom_db *database, long game_id, const char *kind,
+                const char *filename, long long size, char *error,
+                size_t error_size)
+{
+    sqlite3_stmt *statement = NULL;
+    const char *sql =
+        "INSERT INTO saves(game_id,kind,filename,size,updated_at)"
+        " VALUES(?1,?2,?3,?4,?5)"
+        " ON CONFLICT(game_id,kind,filename) DO UPDATE SET"
+        " size=excluded.size,updated_at=excluded.updated_at";
+    if (sqlite3_prepare_v2(database->db, sql, -1, &statement, NULL) !=
+        SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot save");
+        return -1;
+    }
+    sqlite3_bind_int64(statement, 1, game_id);
+    sqlite3_bind_text(statement, 2, kind, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 3, filename, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(statement, 4, size);
+    sqlite3_bind_int64(statement, 5, (sqlite3_int64)time(NULL));
+    int result = sqlite3_step(statement);
+    sqlite3_finalize(statement);
+    if (result != SQLITE_DONE) {
+        set_db_error(error, error_size, database->db, "cannot save");
+        return -1;
+    }
+    return 0;
+}
+
+int db_remove_save(crom_db *database, long game_id, const char *kind,
+                   const char *filename, char *error, size_t error_size)
+{
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "DELETE FROM saves WHERE game_id=?1 AND kind=?2 AND filename=?3",
+            -1, &statement, NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot remove save");
+        return -1;
+    }
+    sqlite3_bind_int64(statement, 1, game_id);
+    sqlite3_bind_text(statement, 2, kind, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 3, filename, -1, SQLITE_TRANSIENT);
+    int result = sqlite3_step(statement);
+    sqlite3_finalize(statement);
+    return result == SQLITE_DONE ? 0 : -1;
+}
+
+int db_get_save(crom_db *database, long game_id, const char *kind,
+                const char *filename, long long *size, long long *updated_at)
+{
+    sqlite3_stmt *statement = NULL;
+    const char *sql =
+        "SELECT size,updated_at FROM saves"
+        " WHERE game_id=?1 AND kind=?2 AND filename=?3";
+    if (sqlite3_prepare_v2(database->db, sql, -1, &statement, NULL) !=
+        SQLITE_OK)
+        return -1;
+    sqlite3_bind_int64(statement, 1, game_id);
+    sqlite3_bind_text(statement, 2, kind, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 3, filename, -1, SQLITE_TRANSIENT);
+    int step = sqlite3_step(statement);
+    if (step == SQLITE_ROW) {
+        if (size)
+            *size = sqlite3_column_int64(statement, 0);
+        if (updated_at)
+            *updated_at = sqlite3_column_int64(statement, 1);
+    }
+    sqlite3_finalize(statement);
+    return step == SQLITE_ROW ? 0 : 1;
+}
+
+int db_library_game_count(crom_db *database, long library_id, long *count)
+{
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "SELECT COUNT(*) FROM games WHERE library_id=?1", -1, &statement,
+            NULL) != SQLITE_OK)
+        return -1;
+    sqlite3_bind_int64(statement, 1, library_id);
+    *count = 0;
+    if (sqlite3_step(statement) == SQLITE_ROW)
+        *count = (long)sqlite3_column_int64(statement, 0);
+    sqlite3_finalize(statement);
+    return 0;
+}
+
+int db_libraries_json(crom_db *database, strbuf *out, char *error,
+                      size_t error_size)
+{
+    sqlite3_stmt *statement = NULL;
+    const char *sql =
+        "SELECT l.id,l.name,l.path,l.scanned_at,"
+        "(SELECT COUNT(*) FROM games g WHERE g.library_id=l.id)"
+        " FROM libraries l ORDER BY l.name COLLATE NOCASE";
+    if (sqlite3_prepare_v2(database->db, sql, -1, &statement, NULL) !=
+        SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot read libraries");
+        return -1;
+    }
+    sb_putc(out, '[');
+    int first = 1;
+    int step;
+    while ((step = sqlite3_step(statement)) == SQLITE_ROW) {
+        if (!first)
+            sb_putc(out, ',');
+        sb_puts(out, "{\"id\":");
+        sb_printf(out, "%ld", (long)sqlite3_column_int64(statement, 0));
+        sb_puts(out, ",\"name\":");
+        append_json_text(out, statement, 1);
+        sb_puts(out, ",\"path\":");
+        append_json_text(out, statement, 2);
+        sb_puts(out, ",\"scannedAt\":");
+        sb_printf(out, "%lld",
+                  (long long)sqlite3_column_int64(statement, 3));
+        sb_puts(out, ",\"count\":");
+        sb_printf(out, "%ld", (long)sqlite3_column_int64(statement, 4));
+        sb_putc(out, '}');
+        first = 0;
+    }
+    sb_putc(out, ']');
+    sqlite3_finalize(statement);
+    return step == SQLITE_DONE ? 0 : -1;
+}

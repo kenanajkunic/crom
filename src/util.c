@@ -1,0 +1,206 @@
+#include "crom.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int make_path(const char *base, const char *relative, char *out, size_t capacity)
+{
+    size_t length = strlen(base);
+    while (length > 1 && base[length - 1] == '/')
+        --length;
+    while (*relative == '/')
+        ++relative;
+    int written = snprintf(out, capacity, "%.*s/%s", (int)length, base, relative);
+    return written >= 0 && (size_t)written < capacity ? 0 : -1;
+}
+
+int path_within(const char *root, const char *candidate)
+{
+    size_t length = strlen(root);
+    if (strncmp(root, candidate, length) != 0)
+        return 0;
+    if (candidate[length] == '\0' || candidate[length] == '/')
+        return 1;
+    return 0;
+}
+
+int mkdir_p(const char *path, char *error, size_t error_size)
+{
+    char copy[CROM_PATH_MAX];
+    if (snprintf(copy, sizeof(copy), "%s", path) >= (int)sizeof(copy)) {
+        if (error && error_size)
+            snprintf(error, error_size, "path too long");
+        return -1;
+    }
+    size_t length = strlen(copy);
+    while (length > 1 && copy[length - 1] == '/')
+        copy[--length] = '\0';
+    for (char *at = copy + 1; *at; ++at) {
+        if (*at != '/')
+            continue;
+        *at = '\0';
+        if (mkdir(copy, 0755) != 0 && errno != EEXIST) {
+            if (error && error_size)
+                snprintf(error, error_size, "cannot create %s: %s", copy,
+                         strerror(errno));
+            return -1;
+        }
+        *at = '/';
+    }
+    if (mkdir(copy, 0755) != 0 && errno != EEXIST) {
+        if (error && error_size)
+            snprintf(error, error_size, "cannot create %s: %s", copy,
+                     strerror(errno));
+        return -1;
+    }
+    struct stat info;
+    if (stat(copy, &info) != 0 || !S_ISDIR(info.st_mode)) {
+        if (error && error_size)
+            snprintf(error, error_size, "not a directory: %s", copy);
+        return -1;
+    }
+    return 0;
+}
+
+char *read_file(const char *path, size_t *size)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return NULL;
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return NULL;
+    }
+    long length = ftell(file);
+    if (length < 0 || fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        return NULL;
+    }
+    char *buffer = malloc((size_t)length + 1);
+    if (!buffer) {
+        fclose(file);
+        return NULL;
+    }
+    size_t read = fread(buffer, 1, (size_t)length, file);
+    fclose(file);
+    if (read != (size_t)length) {
+        free(buffer);
+        return NULL;
+    }
+    buffer[read] = '\0';
+    if (size)
+        *size = read;
+    return buffer;
+}
+
+int write_file_atomic(const char *path, const char *data, size_t size)
+{
+    char temporary[CROM_PATH_MAX];
+    int written = snprintf(temporary, sizeof(temporary), "%s.tmp.%ld", path,
+                           (long)getpid());
+    if (written < 0 || (size_t)written >= sizeof(temporary))
+        return -1;
+    int fd = open(temporary, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return -1;
+    size_t offset = 0;
+    while (offset < size) {
+        ssize_t chunk = write(fd, data + offset, size - offset);
+        if (chunk < 0) {
+            if (errno == EINTR)
+                continue;
+            close(fd);
+            unlink(temporary);
+            return -1;
+        }
+        offset += (size_t)chunk;
+    }
+    if (fsync(fd) != 0) {
+        close(fd);
+        unlink(temporary);
+        return -1;
+    }
+    close(fd);
+    if (rename(temporary, path) != 0) {
+        unlink(temporary);
+        return -1;
+    }
+    return 0;
+}
+
+void sanitize_filename(const char *input, char *out, size_t capacity)
+{
+    if (!capacity)
+        return;
+    const char *name = input ? input : "";
+    const char *slash = strrchr(name, '/');
+    if (slash)
+        name = slash + 1;
+    const char *backslash = strrchr(name, '\\');
+    if (backslash)
+        name = backslash + 1;
+    while (*name == '.' || *name == ' ')
+        ++name;
+    size_t used = 0;
+    for (const unsigned char *p = (const unsigned char *)name; *p && used + 1 < capacity; ++p) {
+        if (*p < 0x20 || *p == 0x7f)
+            continue;
+        out[used++] = (char)*p;
+    }
+    while (used && (out[used - 1] == ' ' || out[used - 1] == '.'))
+        --used;
+    out[used] = '\0';
+    if (!out[0])
+        snprintf(out, capacity, "file");
+}
+
+const char *mime_type(const char *path)
+{
+    const char *dot = strrchr(path, '.');
+    if (!dot)
+        return "application/octet-stream";
+    if (strcasecmp(dot, ".html") == 0 || strcasecmp(dot, ".htm") == 0)
+        return "text/html; charset=utf-8";
+    if (strcasecmp(dot, ".css") == 0)
+        return "text/css; charset=utf-8";
+    if (strcasecmp(dot, ".js") == 0 || strcasecmp(dot, ".mjs") == 0)
+        return "text/javascript; charset=utf-8";
+    if (strcasecmp(dot, ".json") == 0)
+        return "application/json; charset=utf-8";
+    if (strcasecmp(dot, ".svg") == 0)
+        return "image/svg+xml";
+    if (strcasecmp(dot, ".png") == 0)
+        return "image/png";
+    if (strcasecmp(dot, ".jpg") == 0 || strcasecmp(dot, ".jpeg") == 0)
+        return "image/jpeg";
+    if (strcasecmp(dot, ".webp") == 0)
+        return "image/webp";
+    if (strcasecmp(dot, ".gif") == 0)
+        return "image/gif";
+    if (strcasecmp(dot, ".ico") == 0)
+        return "image/x-icon";
+    if (strcasecmp(dot, ".mp4") == 0)
+        return "video/mp4";
+    if (strcasecmp(dot, ".webm") == 0)
+        return "video/webm";
+    if (strcasecmp(dot, ".wasm") == 0)
+        return "application/wasm";
+    if (strcasecmp(dot, ".woff2") == 0)
+        return "font/woff2";
+    if (strcasecmp(dot, ".txt") == 0)
+        return "text/plain; charset=utf-8";
+    return "application/octet-stream";
+}
+
+const char *content_type_for_rom(const char *path)
+{
+    (void)path;
+    return "application/octet-stream";
+}

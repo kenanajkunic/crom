@@ -1,0 +1,277 @@
+# crom
+
+A small, self-hosted ROM manager in the spirit of RomM — written as a single C
+binary with a static vanilla-JS front end. Point it at one or more folders of
+ROMs and it gives you a browsable library with metadata, box art, search,
+downloads, saves, save states, favorites, play status, uploads and in-browser
+play through EmulatorJS.
+
+Everything runs on your machine. There is no account system and no telemetry.
+Metadata lives in `gamelist.xml` files next to your ROMs. Optional, click-only
+helpers can fetch cover art from libretro-thumbnails and details from Wikipedia
+and Wikidata, as described under [Metadata](#editing-and-fetching-metadata).
+
+## Requirements
+
+- C11 compiler and `make`
+- [libmicrohttpd](https://www.gnu.org/software/libmicrohttpd/)
+- SQLite 3
+- libxml2
+- `pkg-config` (used to locate the libraries)
+
+On macOS with Homebrew:
+
+```sh
+brew install libmicrohttpd sqlite libxml2 pkg-config
+```
+
+On Debian/Ubuntu:
+
+```sh
+sudo apt install build-essential pkg-config libmicrohttpd-dev libsqlite3-dev libxml2-dev
+```
+
+## Build
+
+```sh
+make
+```
+
+The binary is written to `build/crom`. `make run` starts it against `./games`
+if you want a quick test.
+
+## Run
+
+```sh
+./build/crom --library "Games=$HOME/roms"
+```
+
+Then open <http://127.0.0.1:8098>.
+
+Libraries can also be added from the UI (the gear button) or persisted in
+`$XDG_CONFIG_HOME/crom/libraries.conf` (default
+`~/.config/crom/libraries.conf`) as tab-separated `name<TAB>path` lines.
+
+Command-line options:
+
+```
+--library NAME=PATH      add a ROM library (repeatable)
+--host ADDRESS           bind address (default 127.0.0.1)
+--port PORT              bind port (default 8098)
+--password PASSWORD      enable HTTP Basic authentication
+--username NAME          Basic auth username (default crom)
+--web-root PATH          web assets directory (default web)
+--no-scan                do not scan libraries at startup
+--allow-remote-writes    permit uploads/scans from non-loopback clients
+--help
+```
+
+Equivalent environment variables:
+
+- `CROM_PASSWORD`, `CROM_USERNAME` — enable/configure Basic auth
+- `CROM_ALLOW_REMOTE_WRITES=1` — allow writes from non-loopback clients
+
+## Library layout
+
+A library is just a directory. crom walks it recursively and detects platforms
+from folder names and ROM extensions.
+
+```
+roms/
+  nes/
+    Super Mario Bros. (USA).nes
+    gamelist.xml
+    art/
+      Super Mario Bros. (USA).png
+  snes/
+    Legend of Zelda, The (USA).sfc
+  Sega Genesis/
+    Sonic (USA).md
+```
+
+Folder aliases are generous: `nes`, `famicom`, `snes`, `super nintendo`,
+`genesis`, `mega drive`, `gb`, `gameboy`, `gba`, `psx`, `playstation`, `n64`,
+`arcade`, and many more are recognised. Files directly in the library root are
+also indexed; their platform is inferred from the extension.
+
+`.iso` is shared by several disc consoles, so a bare ISO in the library root is
+identified from its contents: `PSP_GAME` means PSP, `SYSTEM.CNF` means
+PlayStation, and the Saturn/Dreamcast boot markers are recognised too. Disc
+images that cannot be identified should live in a platform folder (for example
+`psp/`), where the folder name wins.
+
+### Metadata
+
+crom reads `gamelist.xml` files (the EmulationStation format) for titles,
+descriptions, developers, publishers, genres, players, release dates, ratings
+and artwork. It also cleans up filenames, extracting region, revision and disc
+information. Artwork is discovered next to the ROM by filename and from common
+`art/`, `images/`, `boxart/`, `screenshots/` and `media/` folders.
+
+Supported artwork kinds are `box`, `screenshot`, `marquee` and `fanart`, plus
+`video` files (`.mp4`, `.webm` and so on). If a game has no metadata, the
+cleaned-up filename is used as the title.
+
+### Editing and fetching metadata
+
+The detail drawer has an **Edit metadata** action. It covers the title, console,
+release date, region, developer, publisher, genre, players, rating and
+description, plus cover art upload. Every save is written to the ROM folder's
+`gamelist.xml` and to the database, so edits survive rescans and stay readable
+by EmulationStation and other tools.
+
+Two optional online helpers fill in fields for you, and both run from the
+browser only when you click them:
+
+- **Fetch from libretro** looks the game up in the
+  [libretro-thumbnails](https://github.com/libretro-thumbnails) project by
+  filename and downloads the matching box art.
+- **Auto-fill details** queries
+  [Wikidata](https://www.wikidata.org/) for release date, developer, publisher
+  and genre, and [Wikipedia](https://en.wikipedia.org/) for a description. It
+  only fills empty fields; review the text before saving.
+
+No account or API key is needed. If you never use these buttons, crom stays
+fully offline. The **Manage libraries** dialog has two bulk tools:
+
+- **Fetch missing covers** fills in box art for the whole collection.
+- **Fill missing details** looks every game up and shows a review list: one row
+  per game with the proposed date, companies, genre, description, a confidence
+  badge and a checkbox. High-confidence matches are ticked, medium and low
+  matches are left for you to inspect. Nothing is written until you press
+  **Apply**, and only fields that are currently empty are changed.
+
+For larger edits, the check-square button in the toolbar switches the grid into
+selection mode. Select games, then favorite/unfavorite them, set a play status
+in bulk, or send just those games to the metadata review queue.
+
+Because the browser performs the lookups, crom's Content-Security-Policy allows
+connections to `api.github.com`, `raw.githubusercontent.com`,
+`query.wikidata.org` and `en.wikipedia.org`. Games with no cover still work
+fine; crom draws a platform-colored placeholder.
+
+## Playing games in the browser
+
+crom serves the EmulatorJS player at `/play/<game-id>`. EmulatorJS itself is a
+separate third-party download and is not committed with crom. Install the
+stable assets into `web/emulatorjs/`:
+
+```sh
+make emulatorjs
+```
+
+That downloads the loader, UI, compression helpers and the cores used by every
+platform crom understands (about 80 MB), which makes play work fully offline.
+To save bandwidth, install only the systems you need:
+
+```sh
+tools/install-emulatorjs.sh gambatte          # Game Boy
+tools/install-emulatorjs.sh fceumm snes9x     # NES and SNES
+tools/install-emulatorjs.sh genesis_plus_gx   # Genesis / Mega Drive
+tools/install-emulatorjs.sh ppsspp            # PSP (threaded core + assets)
+```
+
+If a core is missing locally, EmulatorJS automatically tries the official
+EmulatorJS CDN at runtime when the browser is online. The UI reports
+`emulatorjs: false` from `/api/config` until `loader.js` is present and shows
+setup instructions on the player page. Downloads, artwork, metadata, uploads
+and save management all work without EmulatorJS.
+
+Each platform is mapped to an EmulatorJS system ID in `src/platforms.c`
+(`nes`, `snes`, `n64`, `gb`, `gba`, `nds`, `segaMD`, `segaMS`, `segaGG`,
+`segaCD`, `segaSaturn`, `psx`, `psp`, `pce`, `pcfx`, `ws`, `ngp`, `coleco`,
+`3do`, `c64`, `amiga`, `dos`, `atari2600`, `atari5200`, `atari7800`,
+`lynx`, `jaguar`, `arcade`, `vb`). Platforms EmulatorJS has no core for (3DS,
+Intellivision, Dreamcast, and so on) simply show a "no emulator" message
+instead of the player.
+
+Save RAM and save states are stored on the server under
+`$XDG_STATE_HOME/crom/saves/<game-id>/<save|state>/<filename>`. The player
+uploads SRAM when the emulator writes it and on the "Sync saves" button; the
+newest state file is offered to EmulatorJS when a game starts. The sidebar on
+the player page also lets you upload, download, load and delete save files
+manually.
+
+## State and configuration
+
+- Database: `$XDG_STATE_HOME/crom/crom.db` (default
+  `~/.local/state/crom/crom.db`), WAL mode.
+- Saves and states: `$XDG_STATE_HOME/crom/saves/`
+- Library list: `$XDG_CONFIG_HOME/crom/libraries.conf`
+- Web assets: `web/` relative to the working directory, or `--web-root`
+
+Library paths are canonicalised. Game paths are stored relative to their
+library root, so moving a library only requires updating its configured path.
+
+## Security
+
+By default crom binds to `127.0.0.1` and only allows writes (uploads, scans,
+library changes, user-data changes, save deletion) from loopback clients.
+Setting a password enables HTTP Basic auth; authenticated requests may write
+from any address. `CROM_ALLOW_REMOTE_WRITES=1` or `--allow-remote-writes`
+disables the loopback restriction without authentication, so use it only on a
+trusted network.
+
+Uploads and save writes stream into a temporary file in the destination
+directory and are renamed into place only after the body completes. Paths are
+validated so requests cannot escape a library or the state directory. Uploads
+are capped at 8 GB for ROMs, 128 MB for saves and 32 MB for artwork, and
+artwork must actually be a PNG, JPEG, GIF or WebP file.
+
+Write requests that a browser marks as cross-origin (`Origin` header) are
+rejected, which blocks CSRF from another site. Non-browser clients such as
+`curl` are unaffected. If you put crom behind a reverse proxy, make sure the
+proxy preserves the original `Host` header.
+
+Metadata changes are written to `gamelist.xml`. If an existing gamelist cannot
+be parsed, crom renames it to `gamelist.xml.broken` instead of overwriting it,
+then writes a fresh file.
+
+## HTTP API
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/health` | liveness probe |
+| GET | `/api/config` | version, EmulatorJS/auth/write availability |
+| GET | `/api/games` | paged list; filters `platform`, `q`, `favorite`, `status`, `library`, `sort`, `limit` (max 10000), `offset` |
+| GET | `/api/games/<id>` | full game record, including saves |
+| GET | `/api/games/<id>/rom` | ROM download (supports range requests) |
+| GET | `/api/games/<id>/art?kind=box` | artwork (`box`, `screenshot`, `marquee`, `fanart`, `video`) |
+| POST | `/api/games/<id>/art?kind=box&ext=png` | upload artwork (raw body, `png`/`jpg`/`webp`/`gif`) |
+| GET | `/api/games/<id>/video` | video download |
+| GET | `/api/games/<id>/saves` | list save files |
+| GET | `/api/games/<id>/saves/<kind>/<file>` | download a save |
+| POST | `/api/games/<id>/saves?kind=save&filename=x.srm` | upload a save (raw body) |
+| DELETE | `/api/games/<id>/saves/<kind>/<file>` | delete a save |
+| POST | `/api/games/<id>/user?favorite=1&status=playing&rating=4&notes=...` | update user data; `play=1` records a play |
+| POST | `/api/games/<id>/metadata?title=...&platform=...&release_date=...` | update metadata and write `gamelist.xml` |
+| POST | `/api/upload?platform=gb&filename=x.gb&library=1&overwrite=1` | upload a ROM (raw body) |
+| POST | `/api/scan` | rescan all libraries |
+| GET/POST | `/api/libraries` | list libraries, or add one with `?name=...&path=...` |
+| DELETE | `/api/libraries/<id>` | remove a library |
+| POST | `/api/remove-library?id=<id>` | legacy remove endpoint |
+
+Valid statuses are `unplayed`, `playing`, `completed`, `on_hold`, `dropped`
+and `replay`.
+
+Writes are raw request bodies for uploads. Query values are URL-encoded; crom
+also accepts `+` as a space.
+
+Downloads, artwork and static assets send `ETag` and `Last-Modified` and honour
+`If-None-Match`, `If-Modified-Since` and `If-Range`. Browsers revalidate
+artwork cheaply with `304 Not Modified`, and resumable downloads start over
+cleanly if the file changed between requests.
+
+## Tests
+
+```sh
+make test
+```
+
+`tests/smoke.sh` builds the binary, creates a temporary library, starts crom on
+a temporary port and exercises scanning, metadata editing, gamelist escaping
+and damaged-file repair, downloads, artwork validation, user updates, save
+upload/download/delete (including percent signs in filenames), ROM uploads,
+root-level gamelists, library management, cross-origin write rejection,
+conditional requests and Basic auth. It exits non-zero on the first failure and
+cleans up after itself.

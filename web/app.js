@@ -1,0 +1,2570 @@
+'use strict';
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+const state = {
+  config: { emulatorjs: false, writes: true, version: '' },
+  platforms: [],
+  libraries: [],
+  games: [],
+  total: 0,
+  limit: 120,
+  loading: false,
+  filters: { platform: '', q: '', favorite: false, status: '', sort: 'title', library: 0 },
+  detail: null,
+  artStamp: 0,
+  selectMode: false,
+  selected: new Set(),
+};
+
+const STATUS_LABELS = {
+  unplayed: 'Not played',
+  playing: 'Playing',
+  completed: 'Completed',
+  on_hold: 'On hold',
+  dropped: 'Dropped',
+  replay: 'Replay',
+};
+
+const SHORT_PLATFORM = {
+  nes: 'NES', snes: 'SNES', n64: 'N64', gc: 'GC', wii: 'WII', wiiu: 'WIIU',
+  switch: 'NSW', gb: 'GB', gbc: 'GBC', gba: 'GBA', nds: 'NDS', n3ds: '3DS',
+  vb: 'VB', sms: 'SMS', genesis: 'GEN', gamegear: 'GG', segacd: 'SCD',
+  saturn: 'SAT', dreamcast: 'DC', psx: 'PS1', ps2: 'PS2', ps3: 'PS3',
+  psp: 'PSP', psvita: 'VITA', xbox: 'XB', xbox360: '360', atari2600: '2600',
+  atari5200: '5200', atari7800: '7800', lynx: 'LYNX', jaguar: 'JAG',
+  pcengine: 'PCE', pcfx: 'PCFX', neogeo: 'NEO', neogeocd: 'NGCD',
+  arcade: 'ARC', c64: 'C64', amiga: 'AMI', atarist: 'ST', dos: 'DOS',
+  scummvm: 'SCUMM', wonderswan: 'WS', ngp: 'NGP', coleco: 'CV',
+  intellivision: 'INTV', vectrex: 'VEC', '3do': '3DO', amstradcpc: 'CPC',
+  zxspectrum: 'ZX', msx: 'MSX', x68000: 'X68K', apple2: 'A2', pico8: 'P8',
+  gameandwatch: 'G&W', pokemini: 'PM', supervision: 'SV',
+};
+
+/* ---------- tiny helpers ---------- */
+
+function queryString(params) {
+  // MHD decodes percent escapes but not '+'; URLSearchParams uses '+' for
+  // spaces, so normalise it to %20 before sending.
+  return params.toString().replace(/\+/g, '%20');
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+
+function shortPlatform(slug) {
+  if (!slug) return 'ROM';
+  const known = SHORT_PLATFORM[slug];
+  if (known) return known;
+  return slug.toUpperCase().slice(0, 4);
+}
+
+function gradientIndex(slug) {
+  let hash = 0;
+  for (const ch of slug || 'rom') hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  return hash % 8;
+}
+
+function gradientClass(slug) {
+  return `grad-${gradientIndex(slug)}`;
+}
+
+function gradientColors(slug) {
+  const palettes = [
+    ['#2a3f66', '#111827'], ['#4f2c62', '#171021'], ['#5a3130', '#1e1212'],
+    ['#1f4d46', '#0d1917'], ['#57451f', '#1c160b'], ['#284a68', '#0e1822'],
+    ['#493a61', '#15111f'], ['#3b4d25', '#12180c'],
+  ];
+  return palettes[gradientIndex(slug)];
+}
+
+function platformName(slug) {
+  const found = state.platforms.find((p) => p.slug === slug);
+  return found ? found.name : (slug || 'Unknown');
+}
+
+function artUrl(game, kind = 'box') {
+  const version = state.artStamp ? `&v=${state.artStamp}` : '';
+  return `/api/games/${game.id}/art?kind=${kind}${version}`;
+}
+
+/* Cover art without an API key: the libretro-thumbnails project keeps one
+   repository per console with No-Intro named box art. GitHub serves both its
+   tree API and raw files with CORS enabled, so the browser can do the lookup
+   and upload the chosen image back to crom. */
+const LIBRETRO_REPOS = {
+  nes: 'Nintendo_-_Nintendo_Entertainment_System',
+  snes: 'Nintendo_-_Super_Nintendo_Entertainment_System',
+  n64: 'Nintendo_-_Nintendo_64',
+  gb: 'Nintendo_-_Game_Boy',
+  gbc: 'Nintendo_-_Game_Boy_Color',
+  gba: 'Nintendo_-_Game_Boy_Advance',
+  nds: 'Nintendo_-_Nintendo_DS',
+  n3ds: 'Nintendo_-_Nintendo_3DS',
+  vb: 'Nintendo_-_Virtual_Boy',
+  sms: 'Sega_-_Master_System_-_Mark_III',
+  genesis: 'Sega_-_Mega_Drive_-_Genesis',
+  gamegear: 'Sega_-_Game_Gear',
+  segacd: 'Sega_-_Mega-CD_-_Sega_CD',
+  saturn: 'Sega_-_Saturn',
+  dreamcast: 'Sega_-_Dreamcast',
+  psx: 'Sony_-_PlayStation',
+  ps2: 'Sony_-_PlayStation_2',
+  ps3: 'Sony_-_PlayStation_3',
+  psp: 'Sony_-_PlayStation_Portable',
+  psvita: 'Sony_-_PlayStation_Vita',
+  atari2600: 'Atari_-_2600',
+  atari5200: 'Atari_-_5200',
+  atari7800: 'Atari_-_7800',
+  lynx: 'Atari_-_Lynx',
+  jaguar: 'Atari_-_Jaguar',
+  atarist: 'Atari_-_ST',
+  pcengine: 'NEC_-_PC_Engine_-_TurboGrafx_16',
+  pcfx: 'NEC_-_PC-FX',
+  neogeo: 'SNK_-_Neo_Geo',
+  neogeocd: 'SNK_-_Neo_Geo_CD',
+  arcade: 'FBNeo_-_Arcade_Games',
+  c64: 'Commodore_-_64',
+  amiga: 'Commodore_-_Amiga',
+  dos: 'DOS',
+  wonderswan: 'Bandai_-_WonderSwan',
+  ngp: 'SNK_-_Neo_Geo_Pocket',
+  coleco: 'Coleco_-_ColecoVision',
+  intellivision: 'Mattel_-_Intellivision',
+  vectrex: 'GCE_-_Vectrex',
+  '3do': 'The_3DO_Company_-_3DO',
+  amstradcpc: 'Amstrad_-_CPC',
+  zxspectrum: 'Sinclair_-_ZX_Spectrum',
+  msx: 'Microsoft_-_MSX',
+  x68000: 'Sharp_-_X68000',
+  pokemini: 'Nintendo_-_Pokemon_Mini',
+};
+
+const libretroTreeCache = new Map();
+
+function normalizedTitle(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/\bvs\b\.?/g, ' versus ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function titleTokens(value) {
+  return new Set(normalizedTitle(value).split(' ').filter(Boolean));
+}
+
+function titleRegions(value) {
+  const known = new Set([
+    'usa', 'europe', 'japan', 'world', 'korea', 'china', 'brazil', 'australia',
+    'canada', 'france', 'germany', 'spain', 'italy', 'netherlands', 'sweden',
+    'russia', 'asia',
+  ]);
+  const regions = new Set();
+  const pattern = /\(([^)]*)\)/g;
+  let match;
+  while ((match = pattern.exec(String(value || '')))) {
+    for (let part of match[1].toLowerCase().split(/[,/]/)) {
+      part = part.trim();
+      if (known.has(part)) regions.add(part);
+    }
+  }
+  return regions;
+}
+
+function titleRevision(value) {
+  const match = String(value || '').match(/\((rev(?:ision)?[^)]*)\)/i);
+  return match ? match[1].toLowerCase().replace(/\s+/g, ' ') : '';
+}
+
+function coverScore(query, candidate) {
+  const left = normalizedTitle(query);
+  const right = normalizedTitle(candidate);
+  if (!left || !right) return -1;
+  const leftTokens = titleTokens(query);
+  const rightTokens = titleTokens(candidate);
+  let overlap = 0;
+  for (const token of leftTokens) if (rightTokens.has(token)) overlap++;
+  const union = leftTokens.size + rightTokens.size - overlap;
+  const similarity = union ? overlap / union : 0;
+  let score = 0;
+  if (left === right) {
+    score += 1000;
+  } else {
+    if (similarity < 0.8) return -1;
+    score += 600 * similarity;
+  }
+  const leftRegions = titleRegions(query);
+  const rightRegions = titleRegions(candidate);
+  if (leftRegions.size && rightRegions.size) {
+    let shared = 0;
+    for (const region of leftRegions) if (rightRegions.has(region)) shared++;
+    score += 60 * shared;
+    if (!shared) score -= 150;
+  }
+  const revision = titleRevision(query);
+  if (revision) {
+    if (revision === titleRevision(candidate)) score += 25;
+  } else if (!titleRevision(candidate)) {
+    score += 15;
+  }
+  return score;
+}
+
+function bestCoverName(game, names) {
+  const query = (game.filename || '').replace(/\.[^.]+$/, '') || game.title || '';
+  let best = null;
+  let bestScore = 500;
+  for (const name of names) {
+    const candidate = name.replace(/\.[^.]+$/, '');
+    const score = coverScore(query, candidate);
+    if (score > bestScore) {
+      bestScore = score;
+      best = name;
+    }
+  }
+  return best;
+}
+
+const REGION_PLACES = {
+  usa: ['united states', 'united states of america', 'north america'],
+  canada: ['canada'],
+  europe: ['europe', 'european union', 'united kingdom', 'germany', 'france',
+    'spain', 'italy', 'netherlands', 'sweden'],
+  japan: ['japan'],
+  world: [],
+  australia: ['australia'],
+  korea: ['south korea', 'korea'],
+  china: ['china'],
+  brazil: ['brazil'],
+};
+
+/* The Wikidata label service falls back to the raw entity id when an item has
+   no English label. Never show or save "Q12345" as a name. */
+function wikidataName(value) {
+  if (!value) return '';
+  return /^Q\d+$/.test(value) ? '' : value;
+}
+
+function sparqlLiteral(value) {
+  return String(value || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .trim();
+}
+
+function wikiSlug(title) {
+  return String(title || '').trim().replace(/\s+/g, '_');
+}
+
+function cleanLookupTitle(title) {
+  let value = String(title || '').trim();
+  /* Drop No-Intro parentheticals like (USA) (Rev 1) (SGB Enhanced). */
+  value = value.replace(/(\s*\([^)]*\))+\s*$/, '');
+  return value.trim();
+}
+
+/* No-Intro names reorder articles and use dashes, for example
+   "Legend of Zelda, The - The Minish Cap". Wikipedia and Wikidata use
+   "The Legend of Zelda: The Minish Cap", so try a few spellings. */
+function lookupTitleCandidates(title) {
+  const base = cleanLookupTitle(title);
+  const candidates = [];
+  const add = (value) => {
+    const trimmed = String(value || '').trim();
+    if (trimmed && !candidates.includes(trimmed)) candidates.push(trimmed);
+  };
+  add(base);
+  const moved = base.match(/^(.+?),\s*(The|A|An)\s*(?:-\s*(.+))?$/i);
+  if (moved) {
+    const article = moved[2];
+    const head = moved[1];
+    const tail = moved[3];
+    add(`${article} ${head}${tail ? `: ${tail}` : ''}`);
+  }
+  if (base.includes(' - ')) add(base.replace(/\s+-\s+/g, ': '));
+  return candidates;
+}
+
+/* Keep auto-filled prose short enough to travel in a query string and to
+   read well in the detail drawer. Cut at a sentence boundary when possible. */
+function trimExtract(text, limit = 1500) {
+  if (!text || text.length <= limit) return text || '';
+  const cut = text.slice(0, limit);
+  const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '),
+    cut.lastIndexOf('? '));
+  if (end > limit * 0.6) return cut.slice(0, end + 1);
+  return `${cut.trimEnd()}…`;
+}
+
+async function fetchWikipediaSummary(title, signal) {
+  if (!title) return null;
+  try {
+    const response = await fetch(
+      `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(wikiSlug(title))}`,
+      { headers: { Accept: 'application/json' }, signal },
+    );
+    if (!response.ok) return null;
+    const data = await response.json();
+    if (!data || data.type === 'disambiguation') return null;
+    const extract = typeof data.extract === 'string' ? data.extract.trim() : '';
+    if (!extract) return null;
+    /* A title like "RoboCop" also names the film. Wikipedia's short
+       description tells us whether we landed on a game article. */
+    const description = typeof data.description === 'string' ? data.description : '';
+    if (description && !/game/i.test(description)) return null;
+    return {
+      extract: trimExtract(extract),
+      title: data.title || title,
+      description,
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+function regionAliases(region) {
+  const key = String(region || '').trim().toLowerCase();
+  if (!key) return [];
+  for (const [name, aliases] of Object.entries(REGION_PLACES)) {
+    if (name === key || aliases.some((alias) => alias === key)) return aliases;
+  }
+  return [key];
+}
+
+function wikidataQuery(title) {
+  return `SELECT ?game ?gameLabel ?date ?precision ?placeLabel ?developerLabel ?publisherLabel ?genreLabel ?platformLabel ?article WHERE {
+  SERVICE wikibase:mwapi {
+    bd:serviceParam wikibase:api "EntitySearch" .
+    bd:serviceParam wikibase:endpoint "www.wikidata.org" .
+    bd:serviceParam mwapi:search "${sparqlLiteral(title)}" .
+    bd:serviceParam mwapi:language "en" .
+    ?game wikibase:apiOutputItem mwapi:item .
+  }
+  ?game wdt:P31/wdt:P279* wd:Q7889 .
+  OPTIONAL {
+    ?game p:P577 ?statement .
+    ?statement psv:P577 ?dateValue .
+    ?dateValue wikibase:timeValue ?date .
+    ?dateValue wikibase:timePrecision ?precision .
+    OPTIONAL { ?statement pq:P291 ?place . }
+  }
+  OPTIONAL { ?game wdt:P178 ?developer . }
+  OPTIONAL { ?game wdt:P123 ?publisher . }
+  OPTIONAL { ?game wdt:P136 ?genre . }
+  OPTIONAL { ?game wdt:P400 ?platform . }
+  OPTIONAL {
+    ?article schema:about ?game .
+    ?article schema:isPartOf <https://en.wikipedia.org/> .
+  }
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+} LIMIT 400`;
+}
+
+function dateRegionScore(places, region) {
+  if (!places.length) return 0;
+  const aliases = regionAliases(region);
+  let score = 0;
+  for (const place of places) {
+    const normalized = normalizedTitle(place);
+    for (const alias of aliases)
+      if (normalized === alias || normalized.includes(alias)) score += 2;
+  }
+  return score;
+}
+
+/* Wikidata often knows only a year or month. Do not invent January 1st. */
+function formatWikidataDate(value, precision) {
+  const match = String(value || '').match(/^(-?\d{4,})-(\d{2})-(\d{2})/);
+  if (!match) return '';
+  const level = Number(precision) || 11;
+  if (level >= 11) return `${match[1]}-${match[2]}-${match[3]}`;
+  if (level === 10) return `${match[1]}-${match[2]}`;
+  return match[1];
+}
+
+function chooseReleaseDate(dates, region) {
+  if (!dates.length) return '';
+  let best = null;
+  let bestScore = -Infinity;
+  let bestTime = Infinity;
+  for (const entry of dates) {
+    const score = dateRegionScore(entry.places, region);
+    const time = Date.parse(entry.date) || Infinity;
+    if (score > bestScore || (score === bestScore && time < bestTime)) {
+      best = entry;
+      bestScore = score;
+      bestTime = time;
+    }
+  }
+  return best ? formatWikidataDate(best.date, best.precision) : '';
+}
+
+async function fetchWikidataDetails(game, signal, titleOverride) {
+  const title = cleanLookupTitle(titleOverride || game.title);
+  if (!title) return null;
+  const url = `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(wikidataQuery(title))}`;
+  const response = await fetch(url, {
+    headers: { Accept: 'application/sparql-results+json' },
+    signal,
+  });
+  if (response.status === 429) {
+    throw new Error('Wikidata is rate-limiting lookups right now. Try again in a minute.');
+  }
+  if (!response.ok) throw new Error(`Wikidata lookup failed (${response.status})`);
+  const data = await response.json();
+  const rows = (data && data.results && data.results.bindings) || [];
+  if (!rows.length) return null;
+
+  const games = new Map();
+  for (const row of rows) {
+    const id = row.game && row.game.value;
+    if (!id) continue;
+    let entry = games.get(id);
+    if (!entry) {
+      entry = {
+        id,
+        label: '',
+        article: '',
+        dates: new Map(),
+        developers: new Set(),
+        publishers: new Set(),
+        genres: new Set(),
+        platforms: new Set(),
+      };
+      games.set(id, entry);
+    }
+    const gameLabel = wikidataName(row.gameLabel && row.gameLabel.value);
+    if (!entry.label && gameLabel) entry.label = gameLabel;
+    if (!entry.article && row.article) entry.article = row.article.value;
+    if (row.date) {
+      let date = entry.dates.get(row.date.value);
+      if (!date) {
+        date = { date: row.date.value, precision: 0, places: [] };
+        entry.dates.set(row.date.value, date);
+      }
+      const precision = Number(row.precision && row.precision.value) || 0;
+      if (precision > date.precision) date.precision = precision;
+      const place = wikidataName(row.placeLabel && row.placeLabel.value);
+      if (place && !date.places.includes(place)) date.places.push(place);
+    }
+    const developer = wikidataName(row.developerLabel && row.developerLabel.value);
+    if (developer) entry.developers.add(developer);
+    const publisher = wikidataName(row.publisherLabel && row.publisherLabel.value);
+    if (publisher) entry.publishers.add(publisher);
+    const genre = wikidataName(row.genreLabel && row.genreLabel.value);
+    if (genre) entry.genres.add(genre);
+    const platform = wikidataName(row.platformLabel && row.platformLabel.value);
+    if (platform) entry.platforms.add(platform);
+  }
+
+  const wanted = normalizedTitle(title);
+  const platformWanted = normalizedTitle(platformName(game.platform));
+  let best = null;
+  let bestScore = 0;
+  let bestExact = false;
+  let bestPlatform = false;
+  for (const entry of games.values()) {
+    const label = normalizedTitle(entry.label);
+    if (!label) continue;
+    let score = 0;
+    const exact = label === wanted;
+    if (exact) {
+      score += 400;
+    } else {
+      const left = titleTokens(title);
+      const right = titleTokens(entry.label);
+      let overlap = 0;
+      for (const token of left) if (right.has(token)) overlap++;
+      const union = left.size + right.size - overlap;
+      const similarity = union ? overlap / union : 0;
+      if (similarity < 0.7) continue;
+      score += 260 * similarity;
+    }
+    let platformMatch = false;
+    if (platformWanted) {
+      for (const platform of entry.platforms) {
+        const candidate = normalizedTitle(platform);
+        if (candidate === platformWanted) {
+          score += 120;
+          platformMatch = true;
+        } else if (candidate.includes(platformWanted) ||
+                   platformWanted.includes(candidate)) {
+          score += 80;
+          platformMatch = true;
+        }
+      }
+    }
+    if (entry.dates.size) score += 25;
+    if (entry.developers.size) score += 10;
+    if (score > bestScore) {
+      bestScore = score;
+      best = entry;
+      bestExact = exact;
+      bestPlatform = platformMatch;
+    }
+  }
+  if (!best) return null;
+
+  const cleanGenre = Array.from(best.genres)
+    .map((genre) => genre.replace(/\s+video games?$/i, '').replace(/\s+games?$/i, ''))
+    .filter(Boolean)
+    .map((genre) => genre.charAt(0).toUpperCase() + genre.slice(1))
+    .join(', ');
+  let articleTitle = '';
+  if (best.article) {
+    const slug = best.article.split('/').pop() || '';
+    try {
+      articleTitle = decodeURIComponent(slug).replace(/_/g, ' ');
+    } catch (_) {
+      articleTitle = slug.replace(/_/g, ' ');
+    }
+  }
+  const dates = Array.from(best.dates.values());
+  return {
+    title: best.label || '',
+    articleTitle,
+    releaseDate: chooseReleaseDate(dates, game.region),
+    developer: Array.from(best.developers).join(', '),
+    publisher: Array.from(best.publishers).join(', '),
+    genre: cleanGenre,
+    platforms: Array.from(best.platforms),
+    exact: bestExact,
+    platformMatched: bestPlatform,
+  };
+}
+
+/* The recursive tree call can fail or truncate for large systems (PlayStation,
+   DS). Fall back to walking the Named_Boxarts subtree in two small requests. */
+async function libretroCoverNames(repo) {
+  const cached = libretroTreeCache.get(repo);
+  if (cached) return cached;
+  const base = `https://api.github.com/repos/libretro-thumbnails/${repo}/git/trees`;
+  const options = { headers: { Accept: 'application/vnd.github+json' } };
+  const collect = (tree) => (tree || [])
+    .filter((entry) => entry.type === 'blob' &&
+      entry.path.startsWith('Named_Boxarts/'))
+    .map((entry) => entry.path.slice('Named_Boxarts/'.length));
+
+  let names = [];
+  const response = await fetch(`${base}/master?recursive=1`, options);
+  if (response.status === 403)
+    throw new Error('GitHub rate limit reached. Try again later.');
+  if (response.ok) {
+    const data = await response.json();
+    if (!data.truncated) names = collect(data.tree);
+  }
+  if (!names.length) {
+    const rootResponse = await fetch(`${base}/master`, options);
+    if (!rootResponse.ok) {
+      throw new Error(rootResponse.status === 403
+        ? 'GitHub rate limit reached. Try again later.'
+        : `Cover source failed (${rootResponse.status})`);
+    }
+    const root = await rootResponse.json();
+    const folder = (root.tree || []).find((entry) =>
+      entry.type === 'tree' && entry.path === 'Named_Boxarts');
+    if (!folder) throw new Error('Cover source has no box art folder');
+    const subResponse = await fetch(`${base}/${folder.sha}`, options);
+    if (!subResponse.ok) {
+      throw new Error(subResponse.status === 403
+        ? 'GitHub rate limit reached. Try again later.'
+        : `Cover source failed (${subResponse.status})`);
+    }
+    const sub = await subResponse.json();
+    names = (sub.tree || [])
+      .filter((entry) => entry.type === 'blob')
+      .map((entry) => entry.path);
+  }
+  if (!names.length) throw new Error('Cover source is empty');
+  libretroTreeCache.set(repo, names);
+  return names;
+}
+
+function encodeCoverPath(path) {
+  return String(path).split('/').map(encodeURIComponent).join('/');
+}
+
+async function fetchCoverArt(game) {
+  const repo = LIBRETRO_REPOS[game.platform];
+  if (!repo) throw new Error('No cover-art source for this console yet');
+  const names = await libretroCoverNames(repo);
+  const match = bestCoverName(game, names);
+  if (!match) throw new Error('No matching cover art found');
+
+  /* libretro-thumbnails stores many disc variants as symlinks. GitHub's raw
+     endpoint returns the link target as text; follow it a few times. */
+  let name = match;
+  for (let hop = 0; hop < 3; hop++) {
+    const url = `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeCoverPath(name)}`;
+    const response = await fetch(url);
+    if (!response.ok)
+      throw new Error(`Cover download failed (${response.status})`);
+    const type = response.headers.get('content-type') || '';
+    if (type.startsWith('image/')) {
+      const blob = await response.blob();
+      if (!blob.size) throw new Error('Cover file is empty');
+      const extension = (name.split('.').pop() || 'png').toLowerCase();
+      return {
+        blob,
+        name,
+        extension: extension === 'jpeg' ? 'jpg' : extension,
+      };
+    }
+    const target = (await response.text()).trim();
+    if (!target || target.length > 512)
+      throw new Error('Cover art link is invalid');
+    const segments = name.split('/');
+    segments.pop();
+    for (const part of target.split('/')) {
+      if (part === '..') segments.pop();
+      else if (part && part !== '.') segments.push(part);
+    }
+    name = segments.join('/');
+    if (!name || name.startsWith('..'))
+      throw new Error('Cover art link escapes the cover folder');
+  }
+  throw new Error('Could not resolve cover art link');
+}
+
+function monogram(game) {
+  return shortPlatform(game.platform);
+}
+
+function formatSize(bytes) {
+  if (!bytes && bytes !== 0) return '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+  const digits = value >= 100 || unit === 0 ? 0 : value >= 10 ? 1 : 2;
+  return `${value.toFixed(digits)} ${units[unit]}`;
+}
+
+function formatDate(seconds) {
+  if (!seconds) return '';
+  return new Date(seconds * 1000).toLocaleDateString(undefined, {
+    year: 'numeric', month: 'short', day: 'numeric',
+  });
+}
+
+function formatDateTime(seconds) {
+  if (!seconds) return '';
+  return new Date(seconds * 1000).toLocaleString(undefined, {
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+}
+
+function toast(message, type = '') {
+  const node = el('div', `toast ${type}`.trim(), message);
+  $('#toasts').append(node);
+  setTimeout(() => {
+    node.style.transition = 'opacity .25s, transform .25s';
+    node.style.opacity = '0';
+    node.style.transform = 'translateY(6px)';
+    setTimeout(() => node.remove(), 260);
+  }, 3200);
+}
+
+async function api(path, options = {}) {
+  const response = await fetch(path, { credentials: 'same-origin', ...options });
+  const type = response.headers.get('content-type') || '';
+  let data = null;
+  if (type.includes('json')) {
+    try { data = await response.json(); } catch (_) { data = null; }
+  }
+  if (!response.ok) {
+    throw new Error((data && data.error) || `Request failed (${response.status})`);
+  }
+  return data;
+}
+
+/* Fetch every game in pages for the bulk tools; the list endpoint caps one
+   response at 10,000 rows. */
+async function fetchAllGames() {
+  const games = [];
+  const limit = 1000;
+  for (;;) {
+    const page = await api(`/api/games?limit=${limit}&offset=${games.length}`);
+    const batch = Array.isArray(page.games) ? page.games : [];
+    games.push(...batch);
+    if (!batch.length || games.length >= page.total || games.length > 1000000)
+      break;
+  }
+  return games;
+}
+
+/* ---------- data loading ---------- */
+
+async function loadAll() {
+  try {
+    const [config, platforms, libraries] = await Promise.all([
+      api('/api/config'),
+      api('/api/platforms'),
+      api('/api/libraries'),
+    ]);
+    state.config = config;
+    state.platforms = platforms.platforms || [];
+    state.platformsTotal = platforms.total || 0;
+    state.favorites = platforms.favorites || 0;
+    state.playing = platforms.playing || 0;
+    state.libraries = libraries || [];
+    $('#version').textContent = config.version || '';
+    $('#footer-status').textContent = config.emulatorjs
+      ? 'EmulatorJS ready for in-browser play'
+      : 'EmulatorJS not installed — downloads and saves still work';
+    renderNav();
+    renderStats();
+    await loadGames(true);
+  } catch (error) {
+    toast(error.message, 'error');
+    $('#view-sub').textContent = 'Could not connect to the crom server.';
+  }
+}
+
+async function refreshCounts() {
+  try {
+    const [platforms, libraries] = await Promise.all([
+      api('/api/platforms'), api('/api/libraries'),
+    ]);
+    state.platforms = platforms.platforms || [];
+    state.platformsTotal = platforms.total || 0;
+    state.favorites = platforms.favorites || 0;
+    state.playing = platforms.playing || 0;
+    state.libraries = libraries || [];
+    renderNav();
+    renderStats();
+  } catch (_) { /* non-critical */ }
+}
+
+function filterParams(reset) {
+  const params = new URLSearchParams();
+  const filters = state.filters;
+  if (filters.platform) params.set('platform', filters.platform);
+  if (filters.q) params.set('q', filters.q);
+  if (filters.favorite) params.set('favorite', '1');
+  if (filters.status) params.set('status', filters.status);
+  if (filters.library) params.set('library', String(filters.library));
+  if (filters.sort) params.set('sort', filters.sort);
+  params.set('limit', String(state.limit));
+  params.set('offset', String(reset ? 0 : state.games.length));
+  return params;
+}
+
+async function loadGames(reset = true) {
+  if (state.loading) return;
+  state.loading = true;
+  if (reset) {
+    state.games = [];
+    $('#view-sub').textContent = 'Scanning the shelf…';
+  }
+  try {
+    const data = await api(`/api/games?${queryString(filterParams(reset))}`);
+    state.total = data.total;
+    state.games = reset ? data.games : state.games.concat(data.games);
+    renderGrid();
+    renderHead();
+    renderChips();
+    renderNav();
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    state.loading = false;
+  }
+}
+
+/* ---------- header / nav ---------- */
+
+function activeView() {
+  const { platform, favorite, status, sort } = state.filters;
+  if (favorite) return { title: 'Favorites', eyebrow: 'Collection' };
+  if (status === 'playing') return { title: 'Playing now', eyebrow: 'Collection' };
+  if (platform) return { title: platformName(platform), eyebrow: 'Platform' };
+  if (sort === 'recent') return { title: 'Recently played', eyebrow: 'Collection' };
+  return { title: 'All games', eyebrow: 'Collection' };
+}
+
+function renderHead() {
+  const view = activeView();
+  $('#view-title').textContent = view.title;
+  $('#view-eyebrow').textContent = view.eyebrow;
+  const count = state.total;
+  const parts = [`${count.toLocaleString()} ${count === 1 ? 'game' : 'games'}`];
+  if (state.filters.q) parts.push(`matching “${state.filters.q}”`);
+  if (state.filters.platform) parts.push(`on ${platformName(state.filters.platform)}`);
+  if (state.filters.favorite) parts.push('in your favorites');
+  if (state.filters.status === 'playing') parts.push('in progress');
+  $('#view-sub').textContent = parts.join(' ');
+
+  const known = state.platforms.filter((p) => p.count > 0).length;
+  const stats = [
+    ['Games', count.toLocaleString()],
+    ['Platforms', String(known)],
+    ['Favorites', String(favoriteCount())],
+    ['Playing', String(playingCount())],
+  ];
+  const quick = $('#quick-stats');
+  quick.replaceChildren();
+  for (const [label, value] of stats) {
+    const box = el('div', 'quick-stat');
+    box.append(el('b', '', value), el('small', '', label));
+    quick.append(box);
+  }
+}
+
+function favoriteCount() {
+  return state.favorites || 0;
+}
+
+function playingCount() {
+  return state.playing || 0;
+}
+
+function renderStats() {
+  const known = state.platforms.filter((p) => p.count > 0);
+  const totals = typeof state.platformsTotal === 'number'
+    ? state.platformsTotal
+    : state.platforms.reduce((sum, p) => sum + p.count, 0);
+  $('#stat-total').textContent = totals.toLocaleString();
+  $('#stat-platforms').textContent = String(known.length);
+  $('#stat-favorites').textContent = String(state.favorites || 0);
+  renderHead();
+}
+
+function navItem(icon, name, count, active, onClick) {
+  const button = el('button', `nav-item${active ? ' active' : ''}`);
+  button.type = 'button';
+  button.append(el('span', 'nav-icon', icon));
+  button.append(el('span', 'nav-name', name));
+  if (count !== null && count !== undefined) button.append(el('span', 'nav-count', count.toLocaleString()));
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+function renderNav() {
+  const filters = state.filters;
+  const main = $('#nav-main');
+  main.replaceChildren();
+  main.append(navItem('ALL', 'All games', state.platforms.reduce((n, p) => n + p.count, 0),
+    !filters.platform && !filters.favorite && !filters.status && filters.sort !== 'recent',
+    () => setFilters({ platform: '', favorite: false, status: '', sort: 'title' })));
+  main.append(navItem('★', 'Favorites', state.favorites || 0, filters.favorite,
+    () => setFilters({ platform: '', favorite: true, status: '', sort: 'title' })));
+  main.append(navItem('▶', 'Playing', state.playing || 0, filters.status === 'playing',
+    () => setFilters({ platform: '', favorite: false, status: 'playing', sort: 'recent' })));
+  main.append(navItem('↺', 'Recently played', null, filters.sort === 'recent' && !filters.favorite && !filters.status && !filters.platform,
+    () => setFilters({ platform: '', favorite: false, status: '', sort: 'recent' })));
+
+  const platforms = $('#nav-platforms');
+  platforms.replaceChildren();
+  const withGames = state.platforms.filter((p) => p.count > 0);
+  withGames.sort((a, b) => a.name.localeCompare(b.name));
+  if (!withGames.length) {
+    const note = el('p', 'nav-label', 'No platforms detected');
+    note.style.marginLeft = '10px';
+    note.style.textTransform = 'none';
+    note.style.letterSpacing = '0';
+    platforms.append(note);
+    return;
+  }
+  for (const platform of withGames) {
+    platforms.append(navItem(shortPlatform(platform.slug), platform.name, platform.count,
+      state.filters.platform === platform.slug,
+      () => setFilters({ platform: platform.slug, favorite: false, status: '', sort: 'title' })));
+  }
+}
+
+function renderChips() {
+  const container = $('#filter-chips');
+  container.replaceChildren();
+  const filters = state.filters;
+  const chips = [];
+  if (filters.platform) chips.push([platformName(filters.platform), () => setFilters({ platform: '' })]);
+  if (filters.q) chips.push([`“${filters.q}”`, () => { state.filters.q = ''; $('#search').value = ''; setFilters({}); }]);
+  if (filters.favorite) chips.push(['Favorites', () => setFilters({ favorite: false })]);
+  if (filters.status) chips.push([STATUS_LABELS[filters.status] || filters.status, () => setFilters({ status: '' })]);
+  if (filters.sort === 'recent') chips.push(['Recently played', () => setFilters({ sort: 'title' })]);
+  for (const [label, clear] of chips) {
+    const chip = el('span', 'chip');
+    chip.append(document.createTextNode(label));
+    const close = el('button', '', '×');
+    close.type = 'button';
+    close.setAttribute('aria-label', `Remove ${label} filter`);
+    close.addEventListener('click', clear);
+    chip.append(close);
+    container.append(chip);
+  }
+}
+
+function setFilters(patch) {
+  Object.assign(state.filters, patch);
+  const sortSelect = $('#sort');
+  if (sortSelect && sortSelect.value !== state.filters.sort)
+    sortSelect.value = state.filters.sort;
+  /* A filter change hides games; keeping hidden selections could apply bulk
+     actions to things the user cannot see. */
+  state.selected.clear();
+  if (state.selectMode) renderBulkBar();
+  renderNav();
+  renderChips();
+  loadGames(true);
+  if (window.innerWidth <= 780) $('#sidebar').classList.remove('open');
+}
+
+/* ---------- grid ---------- */
+
+function placeholder(game) {
+  const box = el('div', `placeholder ${gradientClass(game.platform)}`);
+  box.append(el('span', 'mono-mark', monogram(game)));
+  box.append(el('span', 'placeholder-name', game.platform ? platformName(game.platform) : 'ROM'));
+  return box;
+}
+
+function artElement(game, withHint = true) {
+  const art = el('div', 'art');
+  if (game.art && game.art.box) {
+    const img = el('img');
+    img.loading = 'lazy';
+    img.alt = '';
+    img.src = artUrl(game, 'box');
+    img.addEventListener('error', () => {
+      img.remove();
+      art.prepend(placeholder(game));
+    }, { once: true });
+    art.append(img);
+  } else {
+    art.append(placeholder(game));
+  }
+  const tag = el('span', 'platform-tag', shortPlatform(game.platform));
+  art.append(tag);
+  const favorite = el('button', `fav-btn${game.favorite ? ' on' : ''}`);
+  favorite.type = 'button';
+  favorite.textContent = '★';
+  favorite.title = game.favorite ? 'Remove from favorites' : 'Add to favorites';
+  favorite.setAttribute('aria-label', favorite.title);
+  favorite.addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleFavorite(game);
+  });
+  art.append(favorite);
+  if (withHint && game.core) {
+    const hint = el('div', 'play-hint');
+    hint.append(el('span', '', '▶'));
+    art.append(hint);
+  }
+  if (game.status && game.status !== 'unplayed') {
+    art.append(el('span', `status-dot ${game.status}`));
+  }
+  return art;
+}
+
+function renderGrid() {
+  const grid = $('#grid');
+  grid.replaceChildren();
+  const fragment = document.createDocumentFragment();
+  for (const game of state.games) {
+    const selected = state.selected.has(game.id);
+    const card = el('article', `card${state.selectMode ? ' selectable' : ''}${selected ? ' selected' : ''}`);
+    card.tabIndex = 0;
+    card.dataset.id = String(game.id);
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-label', game.title);
+    card.append(artElement(game));
+    if (state.selectMode)
+      card.append(el('span', 'select-check', selected ? '✓' : ''));
+
+    const body = el('div', 'card-body');
+    body.append(el('h3', 'card-title', game.title));
+    const meta = el('p', 'card-meta');
+    const bits = [];
+    if (game.year) bits.push(String(game.year));
+    if (game.region) bits.push(game.region);
+    if (!bits.length) bits.push(game.platform.toUpperCase());
+    bits.forEach((bit, index) => {
+      if (index) meta.append(el('span', 'dot', '·'));
+      meta.append(el('span', '', bit));
+    });
+    body.append(meta);
+    card.append(body);
+
+    card.addEventListener('click', () => {
+      if (state.selectMode) {
+        toggleSelection(game.id);
+        return;
+      }
+      openDetail(game.id);
+    });
+    card.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        if (state.selectMode) toggleSelection(game.id);
+        else openDetail(game.id);
+      }
+    });
+    fragment.append(card);
+  }
+  grid.append(fragment);
+
+  const empty = $('#empty');
+  const hasFilters = Boolean(state.filters.q || state.filters.platform || state.filters.favorite || state.filters.status || state.filters.sort === 'recent');
+  if (!state.games.length) {
+    empty.classList.remove('hidden');
+    const noLibraries = state.libraries.length === 0;
+    $('#empty-title').textContent = noLibraries ? 'Add your first library' : hasFilters ? 'Nothing matches' : 'No games yet';
+    $('#empty-text').textContent = noLibraries
+      ? 'Give crom a folder of ROMs. It will detect platforms, artwork, gamelist.xml metadata and save files.'
+      : hasFilters
+        ? 'Try a different platform, clear the search, or rescan the library.'
+        : 'Drop ROMs into a library folder, then rescan. You can also upload a game directly.';
+    $('#empty-action').textContent = noLibraries ? 'Add a library' : hasFilters ? 'Clear filters' : 'Upload a game';
+  } else {
+    empty.classList.add('hidden');
+  }
+
+  const more = $('#load-more');
+  more.classList.toggle('hidden', state.games.length >= state.total || !state.games.length);
+  more.textContent = `Load more (${Math.max(0, state.total - state.games.length).toLocaleString()} left)`;
+}
+
+function updateCardFavorite(game) {
+  const card = $(`.card[data-id="${game.id}"]`);
+  if (!card) return;
+  const button = $('.fav-btn', card);
+  if (button) {
+    button.classList.toggle('on', Boolean(game.favorite));
+    button.title = game.favorite ? 'Remove from favorites' : 'Add to favorites';
+  }
+}
+
+/* ---------- selection & bulk actions ---------- */
+
+function setSelectMode(on) {
+  state.selectMode = on;
+  if (!on) state.selected.clear();
+  $('#select-btn')?.classList.toggle('active', on);
+  $('#grid')?.classList.toggle('selecting', on);
+  renderGrid();
+  renderBulkBar();
+}
+
+function toggleSelection(id) {
+  if (state.selected.has(id)) state.selected.delete(id);
+  else state.selected.add(id);
+  const card = $(`.card[data-id="${id}"]`);
+  if (card) {
+    const on = state.selected.has(id);
+    card.classList.toggle('selected', on);
+    const check = $('.select-check', card);
+    if (check) check.textContent = on ? '✓' : '';
+  }
+  renderBulkBar();
+}
+
+async function bulkUser(patch) {
+  if (!requireWrites()) return;
+  const ids = Array.from(state.selected);
+  if (!ids.length) {
+    toast('Select at least one game first', 'error');
+    return;
+  }
+  const params = new URLSearchParams(patch);
+  let updated = 0;
+  for (const id of ids) {
+    try {
+      await api(`/api/games/${id}/user?${queryString(params)}`, { method: 'POST' });
+      updated++;
+    } catch (_) { /* keep going */ }
+  }
+  toast(`Updated ${updated} game${updated === 1 ? '' : 's'}`,
+    updated === ids.length ? 'success' : 'error');
+  await loadGames(true);
+  await refreshCounts();
+}
+
+function renderBulkBar() {
+  const bar = $('#bulk-bar');
+  if (!bar) return;
+  if (!state.selectMode) {
+    bar.classList.add('hidden');
+    bar.replaceChildren();
+    return;
+  }
+  bar.classList.remove('hidden');
+  bar.replaceChildren();
+  const count = state.selected.size;
+  bar.append(el('strong', 'bulk-count',
+    count ? `${count} selected` : 'Select games'));
+
+  const selectLoaded = el('button', 'btn tiny ghost', 'Select loaded');
+  selectLoaded.type = 'button';
+  selectLoaded.addEventListener('click', () => {
+    for (const game of state.games) state.selected.add(game.id);
+    renderGrid();
+    renderBulkBar();
+  });
+
+  const clear = el('button', 'btn tiny ghost', 'Clear');
+  clear.type = 'button';
+  clear.disabled = !count;
+  clear.addEventListener('click', () => {
+    state.selected.clear();
+    renderGrid();
+    renderBulkBar();
+  });
+
+  const favorite = el('button', 'btn tiny ghost', '★ Favorite');
+  favorite.type = 'button';
+  favorite.disabled = !count;
+  favorite.addEventListener('click', () => bulkUser({ favorite: 1 }));
+
+  const unfavorite = el('button', 'btn tiny ghost', 'Unfavorite');
+  unfavorite.type = 'button';
+  unfavorite.disabled = !count;
+  unfavorite.addEventListener('click', () => bulkUser({ favorite: 0 }));
+
+  const status = el('select', 'bulk-status');
+  const placeholder = el('option', '', 'Set status…');
+  placeholder.value = '';
+  status.append(placeholder);
+  for (const [value, label] of Object.entries(STATUS_LABELS)) {
+    const option = el('option', '', label);
+    option.value = value;
+    status.append(option);
+  }
+  status.disabled = !count;
+  status.addEventListener('change', async () => {
+    if (!status.value) return;
+    const value = status.value;
+    status.value = '';
+    await bulkUser({ status: value });
+  });
+
+  const details = el('button', 'btn tiny primary', 'Fill details');
+  details.type = 'button';
+  details.disabled = !count;
+  details.addEventListener('click', () => {
+    openMetadataQueue(state.games.filter((game) => state.selected.has(game.id)));
+  });
+
+  const done = el('button', 'btn tiny ghost', 'Done');
+  done.type = 'button';
+  done.addEventListener('click', () => setSelectMode(false));
+
+  bar.append(selectLoaded, clear, favorite, unfavorite, status, details, done);
+}
+
+/* ---------- detail drawer ---------- */
+
+function closeDetail() {
+  $('#drawer').classList.add('hidden');
+  $('#drawer').setAttribute('aria-hidden', 'true');
+  $('#overlay').classList.add('hidden');
+  document.body.style.overflow = '';
+  state.detail = null;
+}
+
+async function openDetail(id) {
+  try {
+    const game = await api(`/api/games/${id}`);
+    state.detail = game;
+    renderDrawer(game);
+    $('#overlay').classList.remove('hidden');
+    const drawer = $('#drawer');
+    drawer.classList.remove('hidden');
+    drawer.setAttribute('aria-hidden', 'false');
+    document.body.style.overflow = 'hidden';
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function reloadDetail() {
+  if (!state.detail) return;
+  const id = state.detail.id;
+  const body = $('.drawer-body');
+  const scroll = body ? body.scrollTop : 0;
+  try {
+    const game = await api(`/api/games/${id}`);
+    state.detail = game;
+    renderDrawer(game);
+    const next = $('.drawer-body');
+    if (next) next.scrollTop = scroll;
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function metaChip(text) {
+  return el('span', 'meta-chip', text);
+}
+
+function drawerMetaCell(label, value, wide = false) {
+  if (!value) return null;
+  const cell = el('div', `meta-cell${wide ? ' wide' : ''}`);
+  cell.append(el('small', '', label), el('span', '', value));
+  return cell;
+}
+
+function renderDrawer(game) {
+  const drawer = $('#drawer');
+  drawer.replaceChildren();
+
+  const hero = el('div', 'drawer-hero');
+  if (game.art && game.art.fanart) {
+    hero.style.backgroundImage = `url("${artUrl(game, 'fanart')}")`;
+    hero.style.backgroundSize = 'cover';
+    hero.style.backgroundPosition = 'center 32%';
+  } else {
+    const [g1, g2] = gradientColors(game.platform);
+    hero.style.background = `radial-gradient(130% 100% at 15% 0%, rgba(255,255,255,.13), transparent 58%), linear-gradient(145deg, ${g1}, ${g2})`;
+  }
+
+  const close = el('button', 'drawer-close', '×');
+  close.type = 'button';
+  close.setAttribute('aria-label', 'Close details');
+  close.addEventListener('click', closeDetail);
+  hero.append(close);
+
+  const content = el('div', 'drawer-hero-content');
+  const cover = el('div', 'drawer-cover');
+  if (game.art && game.art.box) {
+    const image = el('img');
+    image.src = artUrl(game, 'box');
+    image.alt = '';
+    image.addEventListener('error', () => {
+      image.remove();
+      cover.append(placeholder(game));
+    }, { once: true });
+    cover.append(image);
+  } else {
+    cover.append(placeholder(game));
+  }
+  content.append(cover);
+
+  const titleWrap = el('div', 'drawer-title-wrap');
+  titleWrap.append(el('h2', '', game.title));
+  const subtitleBits = [platformName(game.platform)];
+  if (game.year) subtitleBits.push(String(game.year));
+  if (game.region) subtitleBits.push(game.region);
+  titleWrap.append(el('p', '', subtitleBits.join(' · ')));
+  content.append(titleWrap);
+  hero.append(content);
+  drawer.append(hero);
+
+  const body = el('div', 'drawer-body');
+
+  /* actions */
+  const actions = el('div', 'detail-actions');
+  const play = el('button', 'btn primary');
+  play.type = 'button';
+  play.append(el('span', '', '▶'), document.createTextNode(game.core ? 'Play' : 'Play unavailable'));
+  play.disabled = !game.core;
+  if (!game.core) play.title = 'No emulator core is mapped for this platform yet';
+  play.addEventListener('click', () => playGame(game));
+  actions.append(play);
+
+  const download = el('a', 'btn');
+  download.href = `/api/games/${game.id}/rom`;
+  download.append(el('span', '', '↓'), document.createTextNode('Download'));
+  actions.append(download);
+
+  const favorite = el('button', `btn${game.favorite ? ' primary' : ''}`);
+  favorite.type = 'button';
+  favorite.append(el('span', '', '★'), document.createTextNode(game.favorite ? 'Favorited' : 'Favorite'));
+  favorite.addEventListener('click', async () => {
+    await toggleFavorite(game);
+    favorite.classList.toggle('primary', Boolean(game.favorite));
+    favorite.lastChild.textContent = game.favorite ? 'Favorited' : 'Favorite';
+  });
+  actions.append(favorite);
+
+  const edit = el('button', 'btn');
+  edit.type = 'button';
+  edit.append(el('span', '', '✎'), document.createTextNode('Edit metadata'));
+  edit.addEventListener('click', () => openMetadataEditor(game));
+  actions.append(edit);
+  body.append(actions);
+
+  /* chips */
+  const chips = el('div', 'meta-chips');
+  const chipValues = [];
+  if (game.genre) chipValues.push(game.genre);
+  if (game.players) chipValues.push(`${game.players} players`);
+  if (game.revision) chipValues.push(game.revision);
+  if (game.disc) chipValues.push(`Disc ${game.disc}`);
+  if (game.size) chipValues.push(formatSize(game.size));
+  if (game.rating !== null && game.rating !== undefined) chipValues.push(`${Number(game.rating).toFixed(1)} / 10`);
+  if (game.favorite) chipValues.push('Favorite');
+  for (const value of chipValues) chips.append(metaChip(value));
+  body.append(chips);
+
+  if (game.description) {
+    body.append(el('p', 'detail-desc', game.description));
+  }
+
+  /* status + rating */
+  const statusTitle = el('div', 'section-title');
+  statusTitle.append(document.createTextNode('Play status'));
+  body.append(statusTitle);
+  const statusSelect = el('select');
+  statusSelect.style.cssText = 'height:38px;padding:0 11px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--text);font-size:12.5px;min-width:180px;';
+  for (const [value, label] of Object.entries(STATUS_LABELS)) {
+    const option = el('option', '', label);
+    option.value = value;
+    if ((game.status || 'unplayed') === value) option.selected = true;
+    statusSelect.append(option);
+  }
+  statusSelect.addEventListener('change', async () => {
+    try {
+      await updateUser(game.id, { status: statusSelect.value });
+      game.status = statusSelect.value;
+      const row = state.games.find((item) => item.id === game.id);
+      if (row) row.status = game.status;
+      updateCardStatus(game);
+      toast('Play status updated', 'success');
+      refreshCounts();
+    } catch (error) { toast(error.message, 'error'); }
+  });
+  body.append(statusSelect);
+
+  const ratingTitle = el('div', 'section-title');
+  ratingTitle.append(document.createTextNode('Your rating'));
+  const ratingNote = el('span', '', game.userRating ? `${game.userRating} / 5` : 'Not rated');
+  ratingTitle.append(ratingNote);
+  body.append(ratingTitle);
+  const stars = el('div', 'stars');
+  for (let value = 1; value <= 5; value++) {
+    const star = el('button', `star${game.userRating >= value ? ' on' : ''}`, '★');
+    star.type = 'button';
+    star.title = `${value} star${value === 1 ? '' : 's'}`;
+    star.addEventListener('click', async () => {
+      const next = game.userRating === value ? 0 : value;
+      try {
+        await updateUser(game.id, { rating: next });
+        game.userRating = next || null;
+        $$('.star', stars).forEach((node, index) => {
+          node.classList.toggle('on', index < (game.userRating || 0));
+        });
+        ratingNote.textContent = game.userRating ? `${game.userRating} / 5` : 'Not rated';
+        const row = state.games.find((item) => item.id === game.id);
+        if (row) row.userRating = game.userRating;
+        refreshCounts();
+      } catch (error) { toast(error.message, 'error'); }
+    });
+    stars.append(star);
+  }
+  body.append(stars);
+
+  /* details */
+  const detailsTitle = el('div', 'section-title');
+  detailsTitle.append(document.createTextNode('Details'));
+  body.append(detailsTitle);
+  const grid = el('div', 'meta-grid');
+  const cells = [
+    drawerMetaCell('Developer', game.developer),
+    drawerMetaCell('Publisher', game.publisher),
+    drawerMetaCell('Genre', game.genre),
+    drawerMetaCell('Players', game.players),
+    drawerMetaCell('Released', game.releaseDate || (game.year ? String(game.year) : null)),
+    drawerMetaCell('Platform', platformName(game.platform)),
+    drawerMetaCell('Region', game.region),
+    drawerMetaCell('File size', formatSize(game.size)),
+    drawerMetaCell('Last played', game.lastPlayed ? formatDate(game.lastPlayed) : null),
+    drawerMetaCell('Play count', game.playCount ? String(game.playCount) : null),
+  ].filter(Boolean);
+  for (const cell of cells) grid.append(cell);
+  body.append(grid);
+
+  /* notes */
+  const notesTitle = el('div', 'section-title');
+  notesTitle.append(document.createTextNode('Notes'));
+  const notesSave = el('span', '', 'saved locally');
+  notesTitle.append(notesSave);
+  body.append(notesTitle);
+  const notesBox = el('div', 'notes-box');
+  const notes = el('textarea');
+  notes.placeholder = 'Notes, cheats, controller mappings…';
+  notes.value = game.notes || '';
+  const saveNotes = el('button', 'btn tiny ghost', 'Save notes');
+  saveNotes.type = 'button';
+  saveNotes.addEventListener('click', async () => {
+    try {
+      await updateUser(game.id, { notes: notes.value });
+      game.notes = notes.value;
+      notesSave.textContent = 'saved just now';
+      toast('Notes saved', 'success');
+    } catch (error) { toast(error.message, 'error'); }
+  });
+  notesBox.append(notes, saveNotes);
+  body.append(notesBox);
+
+  /* saves */
+  const savesTitle = el('div', 'section-title');
+  savesTitle.append(document.createTextNode('Saves & states'));
+  savesTitle.append(el('span', '', `${(game.saves || []).length} file${(game.saves || []).length === 1 ? '' : 's'}`));
+  body.append(savesTitle);
+  const saveList = el('div', 'save-list');
+  if (!game.saves || !game.saves.length) {
+    const emptySaves = el('p', 'rating-note', 'No save files yet. Upload one below or export a state from the player.');
+    saveList.append(emptySaves);
+  } else {
+    for (const save of game.saves) {
+      const row = el('div', 'save-row');
+      const kind = el('span', `save-kind ${save.kind}`, save.kind);
+      const name = el('span', 'save-name', save.filename);
+      const size = el('span', 'save-size', formatSize(save.size));
+      const actionsBox = el('div', 'save-actions');
+      const link = el('a', '', '↓');
+      link.href = `/api/games/${game.id}/saves/${encodeURIComponent(save.kind)}/${encodeURIComponent(save.filename)}`;
+      link.title = 'Download';
+      const remove = el('button', '', '×');
+      remove.type = 'button';
+      remove.title = 'Delete save';
+      remove.addEventListener('click', async () => {
+        if (!confirm(`Delete ${save.filename}?`)) return;
+        try {
+          await api(`/api/games/${game.id}/saves/${encodeURIComponent(save.kind)}/${encodeURIComponent(save.filename)}`, { method: 'DELETE' });
+          toast('Save deleted', 'success');
+          reloadDetail();
+        } catch (error) { toast(error.message, 'error'); }
+      });
+      actionsBox.append(link, remove);
+      row.append(kind, name, size, actionsBox);
+      row.title = formatDateTime(save.updatedAt);
+      saveList.append(row);
+    }
+  }
+  body.append(saveList);
+
+  const saveForm = el('div', 'save-form');
+  const saveKind = el('select');
+  const saveOption = el('option', '', 'Save RAM');
+  saveOption.value = 'save';
+  const stateOption = el('option', '', 'Save state');
+  stateOption.value = 'state';
+  saveKind.append(saveOption, stateOption);
+  const saveInput = el('input');
+  saveInput.type = 'file';
+  saveInput.style.display = 'none';
+  const saveButton = el('button', 'btn tiny', 'Upload save');
+  saveButton.type = 'button';
+  saveButton.addEventListener('click', () => saveInput.click());
+  saveInput.addEventListener('change', async () => {
+    const file = saveInput.files && saveInput.files[0];
+    if (!file) return;
+    saveButton.disabled = true;
+    try {
+      await api(`/api/games/${game.id}/saves?kind=${saveKind.value}&filename=${encodeURIComponent(file.name)}`, {
+        method: 'POST', body: file,
+      });
+      toast('Save uploaded', 'success');
+      reloadDetail();
+    } catch (error) { toast(error.message, 'error'); }
+    finally { saveButton.disabled = false; saveInput.value = ''; }
+  });
+  saveForm.append(saveKind, saveButton, saveInput);
+  body.append(saveForm);
+
+  const fileTitle = el('div', 'section-title');
+  fileTitle.append(document.createTextNode('File'));
+  body.append(fileTitle);
+  body.append(el('div', 'file-path', game.path));
+
+  drawer.append(body);
+}
+
+function updateCardStatus(game) {
+  const card = $(`.card[data-id="${game.id}"]`);
+  if (!card) return;
+  let dot = $('.status-dot', card);
+  if (!game.status || game.status === 'unplayed') {
+    if (dot) dot.remove();
+    return;
+  }
+  if (!dot) {
+    dot = el('span', `status-dot ${game.status}`);
+    const art = $('.art', card);
+    if (art) art.append(dot);
+  } else {
+    dot.className = `status-dot ${game.status}`;
+  }
+}
+
+async function updateUser(id, values) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(values)) params.set(key, value);
+  return api(`/api/games/${id}/user?${queryString(params)}`, { method: 'POST' });
+}
+
+async function toggleFavorite(game) {
+  const next = !game.favorite;
+  try {
+    await updateUser(game.id, { favorite: next ? 1 : 0 });
+    game.favorite = next;
+    const row = state.games.find((item) => item.id === game.id);
+    if (row) row.favorite = next;
+    updateCardFavorite(game);
+    const drawerFavorite = $('.detail-actions .btn:last-child');
+    if (drawerFavorite && state.detail && state.detail.id === game.id) {
+      drawerFavorite.classList.toggle('primary', next);
+      if (drawerFavorite.lastChild) drawerFavorite.lastChild.textContent = next ? 'Favorited' : 'Favorite';
+    }
+    refreshCounts();
+    if (state.filters.favorite) loadGames(true);
+    toast(next ? 'Added to favorites' : 'Removed from favorites', 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+async function playGame(game) {
+  if (!game.core) {
+    toast('No emulator core is available for this platform', 'error');
+    return;
+  }
+  window.open(`/play/${game.id}`, '_blank', 'noopener');
+  try {
+    await updateUser(game.id, { play: 1 });
+    game.playCount = (game.playCount || 0) + 1;
+    game.lastPlayed = Math.floor(Date.now() / 1000);
+    refreshCounts();
+  } catch (_) { /* the player page still works */ }
+}
+
+/* ---------- upload modal ---------- */
+
+function openModal(node) {
+  const wrap = el('div', 'modal-wrap');
+  wrap.append(node);
+  wrap.addEventListener('click', (event) => {
+    if (event.target === wrap) closeModal();
+  });
+  $('#modal-root').replaceChildren(wrap);
+}
+
+function closeModal() {
+  $('#modal-root').replaceChildren();
+}
+
+function requireWrites() {
+  if (state.config.writes) return true;
+  toast('Writes are restricted to the server machine. Enable CROM_PASSWORD or --allow-remote-writes.', 'error');
+  return false;
+}
+
+function openUpload() {
+  if (!requireWrites()) return;
+  if (!state.libraries.length) {
+    toast('Add a library first', 'error');
+    openManage();
+    return;
+  }
+  const modal = el('div', 'modal');
+  const head = el('div', 'modal-head');
+  const headText = el('div');
+  headText.append(el('h2', '', 'Upload a game'));
+  headText.append(el('p', '', 'The file is written into the matching platform folder and indexed immediately.'));
+  head.append(headText);
+  const close = el('button', 'icon-btn', '×');
+  close.type = 'button';
+  close.addEventListener('click', closeModal);
+  head.append(close);
+  modal.append(head);
+
+  const body = el('div', 'modal-body');
+  const platformRow = el('div', 'form-row');
+  platformRow.append(el('label', '', 'Platform'));
+  const platformSelect = el('select');
+  const options = state.platforms.slice().sort((a, b) => {
+    if ((b.count > 0) - (a.count > 0)) return (b.count > 0) - (a.count > 0);
+    return a.name.localeCompare(b.name);
+  });
+  for (const platform of options) {
+    const option = el('option', '', `${platform.name}${platform.count ? ` (${platform.count})` : ''}`);
+    option.value = platform.slug;
+    if (state.filters.platform === platform.slug) option.selected = true;
+    platformSelect.append(option);
+  }
+  platformRow.append(platformSelect);
+  body.append(platformRow);
+
+  let librarySelect = null;
+  if (state.libraries.length > 1) {
+    const libraryRow = el('div', 'form-row');
+    libraryRow.append(el('label', '', 'Library'));
+    librarySelect = el('select');
+    for (const library of state.libraries) {
+      const option = el('option', '', `${library.name} — ${library.path}`);
+      option.value = String(library.id);
+      librarySelect.append(option);
+    }
+    libraryRow.append(librarySelect);
+    body.append(libraryRow);
+  }
+
+  const drop = el('label', 'dropzone');
+  const input = el('input');
+  input.type = 'file';
+  drop.append(input);
+  drop.append(el('strong', '', 'Choose a ROM file'));
+  drop.append(el('small', '', 'or drop it here · .zip, .nes, .sfc, .gba, .iso, .chd …'));
+  const fileName = el('span', 'file-name', '');
+  drop.append(fileName);
+  body.append(drop);
+
+  let selectedFile = null;
+  function chooseFile(file) {
+    if (!file) return;
+    selectedFile = file;
+    fileName.textContent = `${file.name} · ${formatSize(file.size)}`;
+  }
+  input.addEventListener('change', () => chooseFile(input.files && input.files[0]));
+  drop.addEventListener('dragover', (event) => { event.preventDefault(); drop.classList.add('dragover'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
+  drop.addEventListener('drop', (event) => {
+    event.preventDefault();
+    drop.classList.remove('dragover');
+    chooseFile(event.dataTransfer.files && event.dataTransfer.files[0]);
+  });
+
+  const overwriteRow = el('label', 'check-row');
+  const overwrite = el('input');
+  overwrite.type = 'checkbox';
+  overwriteRow.append(overwrite, document.createTextNode('Replace the file if it already exists'));
+  body.append(overwriteRow);
+
+  const progress = el('div', 'progress hidden');
+  const progressBar = el('div');
+  progress.append(progressBar);
+  body.append(progress);
+  modal.append(body);
+
+  const foot = el('div', 'modal-foot');
+  const cancel = el('button', 'btn ghost', 'Cancel');
+  cancel.type = 'button';
+  cancel.addEventListener('click', closeModal);
+  const submit = el('button', 'btn primary', 'Upload');
+  submit.type = 'button';
+  foot.append(cancel, submit);
+  modal.append(foot);
+
+  submit.addEventListener('click', () => {
+    if (!selectedFile) { toast('Choose a file first', 'error'); return; }
+    const params = new URLSearchParams({
+      platform: platformSelect.value,
+      filename: selectedFile.name,
+    });
+    if (librarySelect) params.set('library', librarySelect.value);
+    if (overwrite.checked) params.set('overwrite', '1');
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/api/upload?${queryString(params)}`);
+    xhr.upload.addEventListener('progress', (event) => {
+      if (!event.lengthComputable) return;
+      progress.classList.remove('hidden');
+      progressBar.style.width = `${Math.round((event.loaded / event.total) * 100)}%`;
+    });
+    submit.disabled = true;
+    submit.textContent = 'Uploading…';
+    xhr.addEventListener('load', () => {
+      submit.disabled = false;
+      submit.textContent = 'Upload';
+      let data = null;
+      try { data = JSON.parse(xhr.responseText); } catch (_) {}
+      if (xhr.status >= 200 && xhr.status < 300) {
+        toast(data && data.scanned ? `Uploaded — ${data.games} games indexed` : 'Upload complete', 'success');
+        closeModal();
+        refreshCounts();
+        loadGames(true);
+      } else {
+        toast((data && data.error) || `Upload failed (${xhr.status})`, 'error');
+      }
+    });
+    xhr.addEventListener('error', () => {
+      submit.disabled = false;
+      submit.textContent = 'Upload';
+      toast('Upload failed', 'error');
+    });
+    xhr.send(selectedFile);
+  });
+
+  openModal(modal);
+}
+
+/* ---------- metadata editor ---------- */
+
+function imageExtension(name) {
+  const extension = String(name || '').split('.').pop().toLowerCase();
+  if (extension === 'jpeg') return 'jpg';
+  return ['png', 'jpg', 'webp', 'gif'].includes(extension) ? extension : 'png';
+}
+
+function textField(label, value, placeholder = '') {
+  const row = el('div', 'form-row');
+  row.append(el('label', '', label));
+  const input = el('input');
+  input.type = 'text';
+  input.value = value || '';
+  if (placeholder) input.placeholder = placeholder;
+  row.append(input);
+  return { row, input };
+}
+
+function openMetadataEditor(game) {
+  if (!requireWrites()) return;
+
+  let objectUrl = null;
+  function discard() {
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
+    }
+    closeModal();
+  }
+
+  const modal = el('div', 'modal');
+  const head = el('div', 'modal-head');
+  const headText = el('div');
+  headText.append(el('h2', '', 'Edit metadata'));
+  headText.append(el('p', '', 'Saved to the ROM folder as gamelist.xml, so it survives rescans.'));
+  head.append(headText);
+  const close = el('button', 'icon-btn', '×');
+  close.type = 'button';
+  close.addEventListener('click', discard);
+  head.append(close);
+  modal.append(head);
+
+  const body = el('div', 'modal-body');
+
+  /* cover art */
+  const coverRow = el('div', 'cover-edit');
+  const preview = el('div', 'cover-preview');
+  const previewImage = el('img');
+  previewImage.alt = '';
+  previewImage.style.display = 'none';
+  const previewEmpty = el('span', '', 'No cover');
+  preview.append(previewImage, previewEmpty);
+  coverRow.append(preview);
+
+  let pendingArt = null;
+  function showPreview(url, isObjectUrl = false) {
+    if (objectUrl && objectUrl !== url) {
+      URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
+    }
+    if (!url) {
+      previewImage.style.display = 'none';
+      previewImage.removeAttribute('src');
+      previewEmpty.style.display = '';
+      return;
+    }
+    if (isObjectUrl) objectUrl = url;
+    previewImage.src = url;
+    previewImage.style.display = '';
+    previewEmpty.style.display = 'none';
+  }
+  if (game.art && game.art.box) {
+    previewImage.src = artUrl(game, 'box');
+    previewImage.style.display = '';
+    previewEmpty.style.display = 'none';
+  }
+
+  const coverControls = el('div', 'cover-controls');
+  coverControls.append(el('small', '', 'Cover art'));
+  const coverButtons = el('div', 'cover-row');
+  const chooseCover = el('button', 'btn tiny ghost', 'Choose image');
+  chooseCover.type = 'button';
+  const fetchCover = el('button', 'btn tiny ghost', 'Fetch from libretro');
+  fetchCover.type = 'button';
+  fetchCover.disabled = !LIBRETRO_REPOS[game.platform];
+  if (!LIBRETRO_REPOS[game.platform])
+    fetchCover.title = 'No cover source for this console yet';
+  coverButtons.append(chooseCover, fetchCover);
+  coverControls.append(coverButtons);
+  const coverStatus = el('small', 'cover-status', LIBRETRO_REPOS[game.platform]
+    ? 'Uses the libretro-thumbnails project. No account or API key needed.'
+    : 'Upload an image or place artwork next to the ROM.');
+  coverControls.append(coverStatus);
+  const coverInput = el('input');
+  coverInput.type = 'file';
+  coverInput.accept = 'image/png,image/jpeg,image/webp,image/gif';
+  coverInput.className = 'hidden';
+  coverControls.append(coverInput);
+  coverRow.append(coverControls);
+  body.append(coverRow);
+
+  const autoBar = el('div', 'auto-bar');
+  const autoButton = el('button', 'btn tiny ghost', '✦ Auto-fill details');
+  autoButton.type = 'button';
+  const autoStatus = el('small', 'auto-status',
+    'Suggests a release date, companies, genre and description. Only empty fields are filled.');
+  autoBar.append(autoButton, autoStatus);
+  body.append(autoBar);
+
+  chooseCover.addEventListener('click', () => coverInput.click());
+  coverInput.addEventListener('change', () => {
+    const file = coverInput.files && coverInput.files[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      toast('Choose an image file', 'error');
+      return;
+    }
+    pendingArt = { blob: file, extension: imageExtension(file.name) };
+    const url = URL.createObjectURL(file);
+    showPreview(url, true);
+    coverStatus.textContent = `${file.name} · ready to save`;
+  });
+
+  fetchCover.addEventListener('click', async () => {
+    fetchCover.disabled = true;
+    const label = fetchCover.textContent;
+    fetchCover.textContent = 'Fetching…';
+    coverStatus.textContent = 'Looking through libretro box art…';
+    try {
+      const art = await fetchCoverArt(game);
+      pendingArt = { blob: art.blob, extension: art.extension };
+      const url = URL.createObjectURL(art.blob);
+      showPreview(url, true);
+      coverStatus.textContent = `Matched ${art.name}`;
+    } catch (error) {
+      coverStatus.textContent = error.message;
+      toast(error.message, 'error');
+    } finally {
+      fetchCover.disabled = !LIBRETRO_REPOS[game.platform];
+      fetchCover.textContent = label;
+    }
+  });
+
+  const splitOne = el('div', 'form-split');
+  const titleField = textField('Title', game.title);
+  splitOne.append(titleField.row);
+  const consoleField = el('div', 'form-row');
+  consoleField.append(el('label', '', 'Console'));
+  const consoleSelect = el('select');
+  const platformOptions = state.platforms.slice().sort((a, b) =>
+    a.name.localeCompare(b.name));
+  for (const platform of platformOptions) {
+    const option = el('option', '', platform.name);
+    option.value = platform.slug;
+    if (platform.slug === game.platform) option.selected = true;
+    consoleSelect.append(option);
+  }
+  consoleField.append(consoleSelect);
+  splitOne.append(consoleField);
+  body.append(splitOne);
+
+  const splitTwo = el('div', 'form-split');
+  const dateField = textField('Release date', game.releaseDate, '1996-08-01 or 1996');
+  const regionField = textField('Region', game.region, 'USA, Europe, Japan…');
+  splitTwo.append(dateField.row, regionField.row);
+  body.append(splitTwo);
+
+  const splitThree = el('div', 'form-split');
+  const developerField = textField('Developer', game.developer);
+  const publisherField = textField('Publisher', game.publisher);
+  splitThree.append(developerField.row, publisherField.row);
+  body.append(splitThree);
+
+  const splitFour = el('div', 'form-split');
+  const genreField = textField('Genre', game.genre);
+  const playersField = textField('Players', game.players, '1, 2, 1-4…');
+  splitFour.append(genreField.row, playersField.row);
+  body.append(splitFour);
+
+  const splitFive = el('div', 'form-split');
+  const ratingField = textField('Rating (0–10)', game.rating === null || game.rating === undefined ? '' : String(game.rating));
+  splitFive.append(ratingField.row);
+  const filler = el('div');
+  splitFive.append(filler);
+  body.append(splitFive);
+
+  const descriptionField = el('div', 'form-row');
+  descriptionField.append(el('label', '', 'Description'));
+  const description = el('textarea');
+  description.value = game.description || '';
+  description.rows = 5;
+  description.placeholder = 'What is this game about?';
+  descriptionField.append(description);
+  body.append(descriptionField);
+
+  autoButton.addEventListener('click', async () => {
+    autoButton.disabled = true;
+    autoButton.textContent = 'Looking up…';
+    autoStatus.textContent = 'Searching Wikipedia and Wikidata…';
+    const filled = [];
+    try {
+      const proposal = await lookupMetadataProposal(game);
+      const fields = proposal.fields;
+      if (fields.title) {
+        titleField.input.value = fields.title;
+        filled.push('title');
+      }
+      if (fields.release_date && !dateField.input.value) {
+        dateField.input.value = fields.release_date;
+        filled.push('release date');
+      }
+      if (fields.developer && !developerField.input.value) {
+        developerField.input.value = fields.developer;
+        filled.push('developer');
+      }
+      if (fields.publisher && !publisherField.input.value) {
+        publisherField.input.value = fields.publisher;
+        filled.push('publisher');
+      }
+      if (fields.genre && !genreField.input.value) {
+        genreField.input.value = fields.genre;
+        filled.push('genre');
+      }
+      if (fields.description && !description.value.trim()) {
+        description.value = fields.description;
+        filled.push('description');
+      }
+      if (filled.length) {
+        const caution = proposal.confidence === 'high'
+          ? ' Review the text, then save.'
+          : ' This is not a high-confidence match, so double-check it before saving.';
+        autoStatus.textContent = `Filled ${filled.join(', ')}.${caution}`;
+      } else if (proposal.error) {
+        autoStatus.textContent = proposal.error;
+      } else {
+        autoStatus.textContent = 'No extra details found. Enter them by hand if you like.';
+      }
+    } catch (error) {
+      autoStatus.textContent = error.name === 'AbortError'
+        ? 'Lookup took too long. Try again.'
+        : error.message;
+    } finally {
+      autoButton.disabled = false;
+      autoButton.textContent = '✦ Auto-fill details';
+    }
+  });
+
+  modal.append(body);
+
+  const foot = el('div', 'modal-foot');
+  const cancel = el('button', 'btn ghost', 'Cancel');
+  cancel.type = 'button';
+  cancel.addEventListener('click', discard);
+  const save = el('button', 'btn primary', 'Save metadata');
+  save.type = 'button';
+  foot.append(cancel, save);
+  modal.append(foot);
+
+  save.addEventListener('click', async () => {
+    const title = titleField.input.value.trim();
+    if (!title) {
+      toast('A title is required', 'error');
+      titleField.input.focus();
+      return;
+    }
+    save.disabled = true;
+    save.textContent = 'Saving…';
+    try {
+      const params = new URLSearchParams();
+      params.set('title', title);
+      params.set('platform', consoleSelect.value);
+      params.set('release_date', dateField.input.value.trim());
+      params.set('region', regionField.input.value.trim());
+      params.set('developer', developerField.input.value.trim());
+      params.set('publisher', publisherField.input.value.trim());
+      params.set('genre', genreField.input.value.trim());
+      params.set('players', playersField.input.value.trim());
+      params.set('rating', ratingField.input.value.trim());
+      params.set('description', description.value.trim());
+      const query = queryString(params);
+      if (query.length > 6000) {
+        toast('These fields are too long to save at once. Shorten the description and try again.', 'error');
+        return;
+      }
+      await api(`/api/games/${game.id}/metadata?${query}`, {
+        method: 'POST',
+      });
+      if (pendingArt) {
+        const response = await fetch(
+          `/api/games/${game.id}/art?kind=box&ext=${encodeURIComponent(pendingArt.extension)}`,
+          { method: 'POST', body: pendingArt.blob, credentials: 'same-origin' },
+        );
+        if (!response.ok) {
+          let data = null;
+          try { data = await response.json(); } catch (_) { /* ignore */ }
+          throw new Error((data && data.error) || `Artwork upload failed (${response.status})`);
+        }
+        state.artStamp = Date.now();
+      }
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      closeModal();
+      toast(pendingArt ? 'Metadata and cover art saved' : 'Metadata saved', 'success');
+      await reloadDetail();
+      await loadGames(true);
+      await refreshCounts();
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      save.disabled = false;
+      save.textContent = 'Save metadata';
+    }
+  });
+
+  openModal(modal);
+}
+
+/* ---------- bulk cover art ---------- */
+
+async function fetchMissingCovers() {
+  if (!requireWrites()) return;
+  let games = [];
+  try {
+    games = await fetchAllGames();
+  } catch (error) {
+    toast(error.message, 'error');
+    return;
+  }
+  const missing = games.filter((game) =>
+    !(game.art && game.art.box) && LIBRETRO_REPOS[game.platform]);
+  if (!missing.length) {
+    toast('Every game either has cover art or uses a console without a cover source',
+      'success');
+    return;
+  }
+  if (!confirm(`Fetch cover art for ${missing.length} game${missing.length === 1 ? '' : 's'}? This queries libretro-thumbnails on GitHub.`)) return;
+
+  const modal = el('div', 'modal');
+  const head = el('div', 'modal-head');
+  const headText = el('div');
+  headText.append(el('h2', '', 'Fetching cover art'));
+  headText.append(el('p', '', `Matching ${missing.length} games against libretro-thumbnails.`));
+  head.append(headText);
+  const close = el('button', 'icon-btn', '×');
+  close.type = 'button';
+  close.addEventListener('click', closeModal);
+  head.append(close);
+  modal.append(head);
+
+  const body = el('div', 'modal-body');
+  const status = el('p', 'scrape-status', 'Starting…');
+  const progress = el('div', 'progress');
+  const bar = el('div');
+  progress.append(bar);
+  const log = el('div', 'scrape-log');
+  body.append(status, progress, log);
+  modal.append(body);
+  openModal(modal);
+
+  let added = 0;
+  let skipped = 0;
+  for (let index = 0; index < missing.length; index++) {
+    const game = missing[index];
+    status.textContent = `${index + 1} / ${missing.length} · ${game.title}`;
+    try {
+      const art = await fetchCoverArt(game);
+      const response = await fetch(
+        `/api/games/${game.id}/art?kind=box&ext=${encodeURIComponent(art.extension)}`,
+        { method: 'POST', body: art.blob, credentials: 'same-origin' },
+      );
+      if (!response.ok) throw new Error(`Upload failed (${response.status})`);
+      added++;
+      log.prepend(el('div', 'scrape-row ok', `${game.title} — ${art.name}`));
+    } catch (error) {
+      skipped++;
+      log.prepend(el('div', 'scrape-row missed', `${game.title} — ${error.message}`));
+    }
+    if (log.childElementCount > 40) log.lastElementChild?.remove();
+    bar.style.width = `${Math.round(((index + 1) / missing.length) * 100)}%`;
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+  status.textContent = `Done — added ${added} cover${added === 1 ? '' : 's'}` +
+    (skipped ? `, ${skipped} not matched` : '');
+  toast(`Added ${added} cover${added === 1 ? '' : 's'}`, 'success');
+  if (added) {
+    state.artStamp = Date.now();
+    await loadGames(true);
+    await refreshCounts();
+  }
+}
+
+/* ---------- bulk metadata queue ---------- */
+
+function needsMetadata(game) {
+  return !game.releaseDate || !game.description || !game.developer ||
+    !game.publisher || !game.genre ||
+    /\s\([^)]*\)\s*$/.test(game.title || '');
+}
+
+function proposalConfidence(details) {
+  if (!details) return 'low';
+  if (details.exact && details.platformMatched) return 'high';
+  if (details.exact || details.platformMatched) return 'medium';
+  return 'low';
+}
+
+async function lookupMetadataProposal(game) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const candidates = lookupTitleCandidates(game.title);
+    let details = null;
+    let lookupError = '';
+    for (const candidate of candidates) {
+      try {
+        details = await fetchWikidataDetails(game, controller.signal, candidate);
+      } catch (error) {
+        if (error.name === 'AbortError') throw error;
+        lookupError = error.message || '';
+        details = null;
+        break;
+      }
+      if (details) break;
+    }
+
+    /* Prefer the Wikipedia article Wikidata points at. Falling back to the
+       title alone is safe because fetchWikipediaSummary rejects non-games. */
+    const summaryTitle = details && details.articleTitle
+      ? details.articleTitle
+      : candidates[0];
+    const summary = await fetchWikipediaSummary(summaryTitle, controller.signal);
+
+    const fields = {};
+    if (details) {
+      const current = game.title || '';
+      if (details.title && current === game.title &&
+          /\s\([^)]*\)\s*$/.test(current) && current !== details.title)
+        fields.title = details.title;
+      if (!game.releaseDate && details.releaseDate)
+        fields.release_date = details.releaseDate;
+      if (!game.developer && details.developer)
+        fields.developer = details.developer;
+      if (!game.publisher && details.publisher)
+        fields.publisher = details.publisher;
+      if (!game.genre && details.genre)
+        fields.genre = details.genre;
+    }
+    if (!game.description && summary)
+      fields.description = summary.extract;
+    return {
+      game,
+      fields,
+      confidence: proposalConfidence(details),
+      error: lookupError,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function proposalSummary(fields) {
+  return [
+    fields.release_date && `Released ${fields.release_date}`,
+    fields.developer && `by ${fields.developer}`,
+    fields.publisher && `published by ${fields.publisher}`,
+    fields.genre,
+  ].filter(Boolean).join(' · ');
+}
+
+async function openMetadataQueue(games) {
+  if (!requireWrites()) return;
+  const pending = games.filter(needsMetadata);
+  if (!pending.length) {
+    toast('Selected games already have full metadata', 'success');
+    return;
+  }
+  /* Keep a single run polite and bounded; large libraries should be done in
+     batches with selection mode. */
+  const MAX_LOOKUPS = 200;
+  const candidates = pending.slice(0, MAX_LOOKUPS);
+  const truncated = pending.length > candidates.length;
+
+  const modal = el('div', 'modal wide');
+  const head = el('div', 'modal-head');
+  const headText = el('div');
+  headText.append(el('h2', '', 'Fill metadata'));
+  headText.append(el('p', '', `Looking up ${candidates.length} game${candidates.length === 1 ? '' : 's'} on Wikidata and Wikipedia.` +
+    (truncated ? ` ${pending.length - candidates.length} more can be done in another batch.` : '')));
+  head.append(headText);
+  const close = el('button', 'icon-btn', '×');
+  close.type = 'button';
+  head.append(close);
+  modal.append(head);
+
+  const body = el('div', 'modal-body');
+  const status = el('p', 'scrape-status', 'Starting…');
+  const progress = el('div', 'progress');
+  const bar = el('div');
+  progress.append(bar);
+  body.append(status, progress);
+  const results = el('div', 'queue-results');
+  body.append(results);
+  modal.append(body);
+
+  const foot = el('div', 'modal-foot');
+  const cancel = el('button', 'btn ghost', 'Close');
+  cancel.type = 'button';
+  foot.append(cancel);
+  const apply = el('button', 'btn primary', 'Apply');
+  apply.type = 'button';
+  apply.disabled = true;
+  foot.append(apply);
+  modal.append(foot);
+
+  let stopped = false;
+  close.addEventListener('click', () => {
+    stopped = true;
+    closeModal();
+  });
+  cancel.addEventListener('click', () => {
+    stopped = true;
+    closeModal();
+  });
+  openModal(modal);
+
+  const proposals = [];
+  for (let index = 0; index < candidates.length; index++) {
+    if (stopped) return;
+    const game = candidates[index];
+    status.textContent = `Looking up ${index + 1} / ${candidates.length} · ${game.title}`;
+    try {
+      proposals.push(await lookupMetadataProposal(game));
+    } catch (_) {
+      proposals.push({ game, fields: {}, confidence: 'low', error: '' });
+    }
+    bar.style.width = `${Math.round(((index + 1) / candidates.length) * 100)}%`;
+    if (index + 1 < candidates.length)
+      await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+  if (stopped) return;
+
+  const useful = proposals.filter((proposal) =>
+    Object.keys(proposal.fields).length > 0);
+  if (!useful.length) {
+    status.textContent = 'No new details were found. The games may already be complete or need a manual edit.';
+    progress.classList.add('hidden');
+    apply.disabled = true;
+    apply.textContent = 'Nothing to apply';
+    return;
+  }
+
+  status.textContent = `${useful.length} of ${candidates.length} games have suggestions. Untick anything that looks wrong.`;
+  progress.classList.add('hidden');
+
+  const rows = [];
+  for (const proposal of proposals) {
+    const { game, fields, confidence } = proposal;
+    const hasFields = Object.keys(fields).length > 0;
+    const row = el('label', `queue-row${hasFields ? '' : ' empty'}`);
+    const check = el('input');
+    check.type = 'checkbox';
+    check.disabled = !hasFields;
+    /* Medium matches are plausible but not certain; make the user opt in. */
+    check.checked = hasFields && confidence === 'high';
+    row.append(check);
+
+    const main = el('div', 'queue-main');
+    const titleLine = el('strong', '', fields.title || game.title);
+    if (fields.title) titleLine.append(el('small', 'queue-was', ` was “${game.title}”`));
+    main.append(titleLine);
+    const summary = proposalSummary(fields);
+    if (summary) main.append(el('small', 'queue-summary', summary));
+    if (fields.description) {
+      const desc = el('p', 'queue-desc', fields.description);
+      main.append(desc);
+    } else if (!hasFields) {
+      main.append(el('small', 'queue-summary',
+        proposal.error || 'No confident match found — edit this one by hand.'));
+    }
+    row.append(main);
+
+    const badge = el('span', `queue-badge ${hasFields ? confidence : 'none'}`,
+      hasFields ? confidence : 'no match');
+    row.append(badge);
+    results.append(row);
+    if (hasFields) rows.push({ proposal, check });
+  }
+
+  const updateApply = () => {
+    const count = rows.filter((row) => row.check.checked).length;
+    apply.textContent = count ? `Apply ${count} update${count === 1 ? '' : 's'}` : 'Apply';
+    apply.disabled = count === 0;
+  };
+  for (const row of rows) row.check.addEventListener('change', updateApply);
+  updateApply();
+
+  apply.addEventListener('click', async () => {
+    const chosen = rows.filter((row) => row.check.checked);
+    if (!chosen.length) return;
+    apply.disabled = true;
+    let updated = 0;
+    let failed = 0;
+    for (let index = 0; index < chosen.length; index++) {
+      const { proposal } = chosen[index];
+      apply.textContent = `Applying ${index + 1} / ${chosen.length}…`;
+      const params = new URLSearchParams();
+      for (const [key, value] of Object.entries(proposal.fields))
+        if (value) params.set(key, value);
+      let query = queryString(params);
+      if (query.length > 6000 && params.has('description')) {
+        params.delete('description');
+        query = queryString(params);
+      }
+      try {
+        await api(`/api/games/${proposal.game.id}/metadata?${query}`, {
+          method: 'POST',
+        });
+        updated++;
+      } catch (_) {
+        failed++;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    closeModal();
+    toast(`Updated ${updated} game${updated === 1 ? '' : 's'}${failed ? `, ${failed} failed` : ''}`,
+      failed ? 'error' : 'success');
+    state.artStamp = Date.now();
+    await loadGames(true);
+    await refreshCounts();
+  });
+}
+
+/* ---------- manage libraries ---------- */
+
+async function openManage() {
+  if (!requireWrites()) return;
+  let libraries = [];
+  try { libraries = await api('/api/libraries'); } catch (error) { toast(error.message, 'error'); return; }
+  const modal = el('div', 'modal');
+  const head = el('div', 'modal-head');
+  const headText = el('div');
+  headText.append(el('h2', '', 'Libraries'));
+  headText.append(el('p', '', 'Each library is a folder crom indexes. Files are never moved or modified.'));
+  head.append(headText);
+  const close = el('button', 'icon-btn', '×');
+  close.type = 'button';
+  close.addEventListener('click', closeModal);
+  head.append(close);
+  modal.append(head);
+
+  const body = el('div', 'modal-body');
+  const list = el('div', 'library-list');
+  const status = el('p', 'rating-note', '');
+  function renderLibraries(items) {
+    list.replaceChildren();
+    if (!items.length) {
+      list.append(el('p', 'rating-note', 'No libraries configured yet.'));
+      return;
+    }
+    for (const library of items) {
+      const row = el('div', 'library-row');
+      const main = el('div', 'lib-main');
+      main.append(el('strong', '', library.name));
+      main.append(el('small', '', library.path));
+      row.append(main);
+      row.append(el('span', 'lib-count', `${library.count} games`));
+      const remove = el('button', 'btn tiny danger', 'Remove');
+      remove.type = 'button';
+      remove.addEventListener('click', async () => {
+        if (!confirm(`Remove the library “${library.name}”? Media files will stay on disk.`)) return;
+        try {
+          await api(`/api/remove-library?id=${library.id}`, { method: 'POST' });
+          toast('Library removed', 'success');
+          libraries = await api('/api/libraries');
+          renderLibraries(libraries);
+          refreshCounts();
+          loadGames(true);
+        } catch (error) { toast(error.message, 'error'); }
+      });
+      row.append(remove);
+      list.append(row);
+    }
+  }
+  renderLibraries(libraries);
+  body.append(list);
+  body.append(el('div', 'divider'));
+
+  const formTitle = el('div', 'section-title');
+  formTitle.append(document.createTextNode('Add a library'));
+  body.append(formTitle);
+  const nameRow = el('div', 'form-row');
+  nameRow.append(el('label', '', 'Name'));
+  const name = el('input');
+  name.type = 'text';
+  name.placeholder = 'e.g. Handhelds';
+  nameRow.append(name);
+  body.append(nameRow);
+  const pathRow = el('div', 'form-row');
+  pathRow.append(el('label', '', 'Folder on the server'));
+  const path = el('input');
+  path.type = 'text';
+  path.placeholder = '/Users/you/ROMs';
+  pathRow.append(path);
+  const hint = el('small', '', 'Use an absolute path. If the folder contains platform subfolders (nes, snes, psx…), crom detects them automatically.');
+  pathRow.append(hint);
+  body.append(pathRow);
+  body.append(status);
+
+  body.append(el('div', 'divider'));
+  const artTitle = el('div', 'section-title');
+  artTitle.append(document.createTextNode('Cover art'));
+  body.append(artTitle);
+  const artHelp = el('p', 'manage-help',
+    'Fill in missing box art from libretro-thumbnails and suggest dates, companies, genre and descriptions from Wikidata and Wikipedia. Existing values are left alone, matches are shown for review, and everything is saved next to each ROM.');
+  body.append(artHelp);
+  const artRow = el('div', 'manage-actions');
+  const fetchAll = el('button', 'btn', 'Fetch missing covers');
+  fetchAll.type = 'button';
+  fetchAll.addEventListener('click', () => {
+    closeModal();
+    fetchMissingCovers();
+  });
+  const fillDetails = el('button', 'btn primary', 'Fill missing details');
+  fillDetails.type = 'button';
+  fillDetails.addEventListener('click', async () => {
+    closeModal();
+    try {
+      openMetadataQueue(await fetchAllGames());
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+  artRow.append(fetchAll, fillDetails);
+  body.append(artRow);
+
+  modal.append(body);
+
+  const foot = el('div', 'modal-foot');
+  const cancel = el('button', 'btn ghost', 'Close');
+  cancel.type = 'button';
+  cancel.addEventListener('click', closeModal);
+  const submit = el('button', 'btn primary', 'Add library');
+  submit.type = 'button';
+  submit.addEventListener('click', async () => {
+    if (!name.value.trim() || !path.value.trim()) {
+      toast('Name and folder are required', 'error');
+      return;
+    }
+    submit.disabled = true;
+    status.textContent = 'Scanning library…';
+    try {
+      const params = new URLSearchParams({ name: name.value.trim(), path: path.value.trim() });
+      await api(`/api/libraries?${queryString(params)}`, { method: 'POST' });
+      toast('Library added and scanned', 'success');
+      libraries = await api('/api/libraries');
+      renderLibraries(libraries);
+      name.value = '';
+      path.value = '';
+      status.textContent = '';
+      submit.disabled = false;
+      refreshCounts();
+      loadGames(true);
+    } catch (error) {
+      submit.disabled = false;
+      status.textContent = '';
+      toast(error.message, 'error');
+    }
+  });
+  foot.append(cancel, submit);
+  modal.append(foot);
+
+  openModal(modal);
+}
+
+/* ---------- scanning ---------- */
+
+async function rescan() {
+  if (!requireWrites()) return;
+  if (!state.libraries.length) {
+    openManage();
+    return;
+  }
+  const button = $('#scan-btn');
+  button.classList.add('spinning');
+  button.disabled = true;
+  toast('Rescanning libraries…');
+  try {
+    const result = await api('/api/scan', { method: 'POST' });
+    toast(`Scan complete — ${result.games.toLocaleString()} games indexed`, 'success');
+    await refreshCounts();
+    await loadGames(true);
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    button.classList.remove('spinning');
+    button.disabled = false;
+  }
+}
+
+/* ---------- events ---------- */
+
+function bindEvents() {
+  let searchTimer = null;
+  $('#search').addEventListener('input', (event) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      state.filters.q = event.target.value.trim();
+      renderChips();
+      loadGames(true);
+    }, 240);
+  });
+  $('#search').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      clearTimeout(searchTimer);
+      state.filters.q = event.target.value.trim();
+      loadGames(true);
+    }
+  });
+  $('#sort').addEventListener('change', (event) => {
+    state.filters.sort = event.target.value;
+    renderChips();
+    loadGames(true);
+  });
+  $('#load-more').addEventListener('click', () => loadGames(false));
+  $('#upload-btn').addEventListener('click', openUpload);
+  $('#scan-btn').addEventListener('click', rescan);
+  $('#select-btn').addEventListener('click', () => setSelectMode(!state.selectMode));
+  $('#manage-btn').addEventListener('click', openManage);
+  $('#menu-btn').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
+  $('#overlay').addEventListener('click', closeDetail);
+  $('#empty-action').addEventListener('click', () => {
+    if (!state.libraries.length) return openManage();
+    const hasFilters = state.filters.q || state.filters.platform || state.filters.favorite || state.filters.status || state.filters.sort === 'recent';
+    if (hasFilters) {
+      $('#search').value = '';
+      state.filters = { platform: '', q: '', favorite: false, status: '', sort: 'title', library: 0 };
+      $('#sort').value = 'title';
+      renderNav();
+      renderChips();
+      loadGames(true);
+    } else {
+      openUpload();
+    }
+  });
+
+  document.addEventListener('keydown', (event) => {
+    const tag = (event.target && event.target.tagName) || '';
+    const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    if (event.key === 'Escape') {
+      closeDetail();
+      closeModal();
+      if (state.selectMode) setSelectMode(false);
+      $('#sidebar').classList.remove('open');
+    }
+    if (event.key === '/' && !typing) {
+      event.preventDefault();
+      $('#search').focus();
+    }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      $('#search').focus();
+    }
+  });
+}
+
+/* ---------- start ---------- */
+
+bindEvents();
+loadAll();

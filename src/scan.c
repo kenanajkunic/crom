@@ -1,0 +1,1101 @@
+#include "crom.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <libxml/parser.h>
+#include <libxml/tree.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* ---- gamelist.xml index ---------------------------------------------- */
+
+typedef struct gamelist_entry {
+    char *path;
+    char *name;
+    char *description;
+    char *image;
+    char *thumbnail;
+    char *marquee;
+    char *fanart;
+    char *video;
+    char *developer;
+    char *publisher;
+    char *genre;
+    char *players;
+    char *region;
+    char *release_date;
+    double rating;
+    int has_rating;
+    struct gamelist_entry *next;
+} gamelist_entry;
+
+typedef struct {
+    gamelist_entry **buckets;
+    size_t capacity;
+    size_t count;
+} gamelist_table;
+
+typedef struct {
+    crom_db *database;
+    long library_id;
+    long scan_id;
+    sqlite3_stmt *statement;
+    char root[CROM_PATH_MAX];
+    gamelist_table entries;
+    long games;
+    int failed;
+    char error[512];
+} scan_context;
+
+static uint64_t hash_text(const char *text)
+{
+    uint64_t hash = 1469598103934665603ULL;
+    for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
+        hash ^= *p;
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static gamelist_entry *table_lookup(gamelist_table *table, const char *path)
+{
+    if (!table->capacity)
+        return NULL;
+    size_t bucket = (size_t)(hash_text(path) & (table->capacity - 1));
+    for (gamelist_entry *entry = table->buckets[bucket]; entry;
+         entry = entry->next)
+        if (strcmp(entry->path, path) == 0)
+            return entry;
+    return NULL;
+}
+
+static int table_grow(gamelist_table *table)
+{
+    size_t capacity = table->capacity ? table->capacity * 2 : 1024;
+    gamelist_entry **buckets = calloc(capacity, sizeof(*buckets));
+    if (!buckets)
+        return -1;
+    for (size_t i = 0; i < table->capacity; ++i) {
+        gamelist_entry *entry = table->buckets[i];
+        while (entry) {
+            gamelist_entry *next = entry->next;
+            size_t bucket = (size_t)(hash_text(entry->path) & (capacity - 1));
+            entry->next = buckets[bucket];
+            buckets[bucket] = entry;
+            entry = next;
+        }
+    }
+    free(table->buckets);
+    table->buckets = buckets;
+    table->capacity = capacity;
+    return 0;
+}
+
+static int table_insert(gamelist_table *table, gamelist_entry *entry)
+{
+    if (!table->capacity || (table->count + 1) * 4 > table->capacity * 3) {
+        if (table_grow(table) != 0)
+            return -1;
+    }
+    size_t bucket = (size_t)(hash_text(entry->path) & (table->capacity - 1));
+    entry->next = table->buckets[bucket];
+    table->buckets[bucket] = entry;
+    ++table->count;
+    return 0;
+}
+
+static void entry_free(gamelist_entry *entry)
+{
+    if (!entry)
+        return;
+    free(entry->path);
+    free(entry->name);
+    free(entry->description);
+    free(entry->image);
+    free(entry->thumbnail);
+    free(entry->marquee);
+    free(entry->fanart);
+    free(entry->video);
+    free(entry->developer);
+    free(entry->publisher);
+    free(entry->genre);
+    free(entry->players);
+    free(entry->region);
+    free(entry->release_date);
+    free(entry);
+}
+
+static void table_free(gamelist_table *table)
+{
+    for (size_t i = 0; i < table->capacity; ++i) {
+        gamelist_entry *entry = table->buckets[i];
+        while (entry) {
+            gamelist_entry *next = entry->next;
+            entry_free(entry);
+            entry = next;
+        }
+    }
+    free(table->buckets);
+    memset(table, 0, sizeof(*table));
+}
+
+/* ---- small XML helpers ----------------------------------------------- */
+
+static int tag_is(const xmlNode *node, const char *name)
+{
+    return node->type == XML_ELEMENT_NODE &&
+           strcasecmp((const char *)node->name, name) == 0;
+}
+
+static char *trim_copy(const char *value)
+{
+    if (!value)
+        return NULL;
+    while (*value == ' ' || *value == '\t' || *value == '\r' || *value == '\n')
+        ++value;
+    size_t length = strlen(value);
+    while (length && (value[length - 1] == ' ' || value[length - 1] == '\t' ||
+                      value[length - 1] == '\r' || value[length - 1] == '\n'))
+        --length;
+    if (!length)
+        return NULL;
+    return strndup(value, length);
+}
+
+static char *node_text(const xmlNode *node)
+{
+    xmlChar *content = xmlNodeGetContent((xmlNode *)node);
+    if (!content)
+        return NULL;
+    char *trimmed = trim_copy((const char *)content);
+    xmlFree(content);
+    return trimmed;
+}
+
+static char *child_text(const xmlNode *parent, const char *name)
+{
+    for (const xmlNode *child = parent->children; child; child = child->next)
+        if (tag_is(child, name))
+            return node_text(child);
+    return NULL;
+}
+
+/* ---- path helpers ---------------------------------------------------- */
+
+static char *normalise_separators(const char *value)
+{
+    char *copy = strdup(value ? value : "");
+    if (!copy)
+        return NULL;
+    for (char *p = copy; *p; ++p)
+        if (*p == '\\')
+            *p = '/';
+    char *start = copy;
+    while (start[0] == '.' && start[1] == '/')
+        start += 2;
+    while (*start == '/')
+        ++start;
+    if (start != copy)
+        memmove(copy, start, strlen(start) + 1);
+    return copy;
+}
+
+static int resolved_relative(const char *root, const char *candidate,
+                             char *out, size_t capacity)
+{
+    char resolved[CROM_PATH_MAX];
+    if (!realpath(candidate, resolved))
+        return -1;
+    if (!path_within(root, resolved))
+        return -1;
+    const char *relative = resolved + strlen(root);
+    while (*relative == '/')
+        ++relative;
+    if (!*relative)
+        return -1;
+    int written = snprintf(out, capacity, "%s", relative);
+    return written >= 0 && (size_t)written < capacity ? 0 : -1;
+}
+
+static int resolve_value(scan_context *context, const char *base_relative,
+                         const char *value, char *out, size_t capacity)
+{
+    char *cleaned = normalise_separators(value);
+    if (!cleaned)
+        return -1;
+    char candidate[CROM_PATH_MAX];
+    int written;
+    if (cleaned[0] == '/') {
+        written = snprintf(candidate, sizeof(candidate), "%s", cleaned);
+    } else if (base_relative && *base_relative) {
+        written = snprintf(candidate, sizeof(candidate), "%s/%s/%s",
+                           context->root, base_relative, cleaned);
+    } else {
+        written = snprintf(candidate, sizeof(candidate), "%s/%s",
+                           context->root, cleaned);
+    }
+    free(cleaned);
+    if (written < 0 || (size_t)written >= sizeof(candidate))
+        return -1;
+    return resolved_relative(context->root, candidate, out, capacity);
+}
+
+static int file_is_regular(const char *path)
+{
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISREG(info.st_mode);
+}
+
+/* ---- artwork lookup -------------------------------------------------- */
+
+static const char *image_extensions[] = {
+    ".png", ".jpg", ".jpeg", ".webp", ".PNG", ".JPG", ".JPEG", ".WEBP",
+};
+
+static int try_candidate(scan_context *context, const char *relative_base,
+                         const char *stem, const char *suffix,
+                         const char *extension, char *out, size_t capacity)
+{
+    char name[CROM_PATH_MAX];
+    int written = snprintf(name, sizeof(name), "%s%s%s", stem, suffix, extension);
+    if (written < 0 || (size_t)written >= sizeof(name))
+        return -1;
+    char relative[CROM_PATH_MAX];
+    if (relative_base && *relative_base)
+        written = snprintf(relative, sizeof(relative), "%s/%s", relative_base, name);
+    else
+        written = snprintf(relative, sizeof(relative), "%s", name);
+    if (written < 0 || (size_t)written >= sizeof(relative))
+        return -1;
+    char absolute[CROM_PATH_MAX];
+    written = snprintf(absolute, sizeof(absolute), "%s/%s", context->root, relative);
+    if (written < 0 || (size_t)written >= sizeof(absolute))
+        return -1;
+    if (!file_is_regular(absolute))
+        return -1;
+    written = snprintf(out, capacity, "%s", relative);
+    return written >= 0 && (size_t)written < capacity ? 0 : -1;
+}
+
+static int find_art(scan_context *context, const char *relative_dir,
+                    const char *stem, const char *kind, char *out,
+                    size_t capacity)
+{
+    static const char *box_suffixes[] = {
+        "", "-boxart", "-cover", "-box", "-front",
+    };
+    static const char *screenshot_suffixes[] = {
+        "-screenshot", "-screen", "-snap",
+    };
+    static const char *marquee_suffixes[] = {
+        "-marquee", "-logo", "-wheel", "-title",
+    };
+    static const char *fanart_suffixes[] = {
+        "-fanart", "-background", "-backdrop",
+    };
+    const char **suffixes = NULL;
+    size_t suffix_count = 0;
+    if (strcmp(kind, "box") == 0) {
+        suffixes = box_suffixes;
+        suffix_count = sizeof(box_suffixes) / sizeof(box_suffixes[0]);
+    } else if (strcmp(kind, "screenshot") == 0) {
+        suffixes = screenshot_suffixes;
+        suffix_count = sizeof(screenshot_suffixes) / sizeof(screenshot_suffixes[0]);
+    } else if (strcmp(kind, "marquee") == 0) {
+        suffixes = marquee_suffixes;
+        suffix_count = sizeof(marquee_suffixes) / sizeof(marquee_suffixes[0]);
+    } else if (strcmp(kind, "fanart") == 0) {
+        suffixes = fanart_suffixes;
+        suffix_count = sizeof(fanart_suffixes) / sizeof(fanart_suffixes[0]);
+    }
+    if (suffixes) {
+        for (size_t s = 0; s < suffix_count; ++s) {
+            for (size_t e = 0; e < sizeof(image_extensions) / sizeof(image_extensions[0]); ++e) {
+                if (try_candidate(context, relative_dir, stem, suffixes[s],
+                                  image_extensions[e], out, capacity) == 0)
+                    return 0;
+            }
+        }
+    }
+    if (strcmp(kind, "video") == 0) {
+        static const char *video_suffixes[] = {
+            "", "-video", "-trailer",
+        };
+        static const char *video_extensions[] = {
+            ".mp4", ".webm", ".MP4", ".WEBM",
+        };
+        for (size_t s = 0; s < sizeof(video_suffixes) / sizeof(video_suffixes[0]); ++s)
+            for (size_t e = 0; e < sizeof(video_extensions) / sizeof(video_extensions[0]); ++e)
+                if (try_candidate(context, relative_dir, stem, video_suffixes[s],
+                                  video_extensions[e], out, capacity) == 0)
+                    return 0;
+    }
+
+    /* Per-game folder: allow generic names when the folder is named after
+       the game, e.g. "Crash Bandicoot/cover.png". */
+    char folder[CROM_PATH_MAX];
+    snprintf(folder, sizeof(folder), "%s", relative_dir);
+    char *slash = strrchr(folder, '/');
+    const char *base = slash ? slash + 1 : folder;
+    if (base[0] && strcasecmp(base, stem) == 0) {
+        static const char *generic_box[] = {"cover", "boxart", "folder", "front"};
+        static const char *generic_shot[] = {"screenshot", "screen", "snap"};
+        static const char *generic_marquee[] = {"marquee", "logo", "wheel"};
+        static const char *generic_fanart[] = {"fanart", "background", "backdrop"};
+        const char **names = NULL;
+        size_t name_count = 0;
+        if (strcmp(kind, "box") == 0) {
+            names = generic_box;
+            name_count = sizeof(generic_box) / sizeof(generic_box[0]);
+        } else if (strcmp(kind, "screenshot") == 0) {
+            names = generic_shot;
+            name_count = sizeof(generic_shot) / sizeof(generic_shot[0]);
+        } else if (strcmp(kind, "marquee") == 0) {
+            names = generic_marquee;
+            name_count = sizeof(generic_marquee) / sizeof(generic_marquee[0]);
+        } else if (strcmp(kind, "fanart") == 0) {
+            names = generic_fanart;
+            name_count = sizeof(generic_fanart) / sizeof(generic_fanart[0]);
+        }
+        for (size_t n = 0; names && n < name_count; ++n)
+            for (size_t e = 0; e < sizeof(image_extensions) / sizeof(image_extensions[0]); ++e)
+                if (try_candidate(context, relative_dir, names[n], "",
+                                  image_extensions[e], out, capacity) == 0)
+                    return 0;
+    }
+
+    /* ES-DE / Batocera media folders. */
+    const char *media_dir = NULL;
+    if (strcmp(kind, "box") == 0)
+        media_dir = "media/box2d";
+    else if (strcmp(kind, "screenshot") == 0)
+        media_dir = "media/screenshot";
+    else if (strcmp(kind, "marquee") == 0)
+        media_dir = "media/marquee";
+    else if (strcmp(kind, "fanart") == 0)
+        media_dir = "media/fanart";
+    else if (strcmp(kind, "video") == 0)
+        media_dir = "media/video";
+    if (media_dir) {
+        char base[CROM_PATH_MAX];
+        int written = relative_dir && *relative_dir
+            ? snprintf(base, sizeof(base), "%s/%s", relative_dir, media_dir)
+            : snprintf(base, sizeof(base), "%s", media_dir);
+        if (written < 0 || (size_t)written >= sizeof(base))
+            return -1;
+        if (strcmp(kind, "video") == 0) {
+            static const char *video_extensions[] = {".mp4", ".webm"};
+            for (size_t e = 0; e < sizeof(video_extensions) / sizeof(video_extensions[0]); ++e)
+                if (try_candidate(context, base, stem, "", video_extensions[e],
+                                  out, capacity) == 0)
+                    return 0;
+        } else {
+            for (size_t e = 0; e < sizeof(image_extensions) / sizeof(image_extensions[0]); ++e)
+                if (try_candidate(context, base, stem, "", image_extensions[e],
+                                  out, capacity) == 0)
+                    return 0;
+        }
+    }
+    return -1;
+}
+
+/* ---- gamelist.xml loading -------------------------------------------- */
+
+static void store_entry(scan_context *context, gamelist_entry *entry)
+{
+    if (table_lookup(&context->entries, entry->path)) {
+        entry_free(entry);
+        return;
+    }
+    if (table_insert(&context->entries, entry) != 0)
+        entry_free(entry);
+}
+
+static void load_gamelist(scan_context *context, const char *absolute_dir,
+                          const char *relative_dir)
+{
+    char path[CROM_PATH_MAX];
+    int written = snprintf(path, sizeof(path), "%s/gamelist.xml", absolute_dir);
+    if (written < 0 || (size_t)written >= sizeof(path))
+        return;
+    if (access(path, R_OK) != 0)
+        return;
+    xmlDocPtr document = xmlReadFile(
+        path, NULL,
+        XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING |
+            XML_PARSE_RECOVER);
+    if (!document)
+        return;
+
+    xmlNode *root = xmlDocGetRootElement(document);
+    for (xmlNode *game = root ? root->children : NULL; game; game = game->next) {
+        if (!tag_is(game, "game"))
+            continue;
+        char *raw_path = child_text(game, "path");
+        if (!raw_path) {
+            continue;
+        }
+        gamelist_entry *entry = calloc(1, sizeof(*entry));
+        if (!entry) {
+            free(raw_path);
+            break;
+        }
+        char resolved[CROM_PATH_MAX];
+        if (resolve_value(context, relative_dir, raw_path, resolved,
+                          sizeof(resolved)) != 0) {
+            free(raw_path);
+            entry_free(entry);
+            continue;
+        }
+        free(raw_path);
+        entry->path = strdup(resolved);
+        entry->name = child_text(game, "name");
+        entry->description = child_text(game, "desc");
+        if (!entry->description)
+            entry->description = child_text(game, "overview");
+        char *image = child_text(game, "image");
+        if (image && resolve_value(context, relative_dir, image,
+                                   resolved, sizeof(resolved)) == 0)
+            entry->image = strdup(resolved);
+        free(image);
+        char *thumbnail = child_text(game, "thumbnail");
+        if (thumbnail && resolve_value(context, relative_dir, thumbnail,
+                                       resolved, sizeof(resolved)) == 0)
+            entry->thumbnail = strdup(resolved);
+        free(thumbnail);
+        char *marquee = child_text(game, "marquee");
+        if (marquee && resolve_value(context, relative_dir, marquee,
+                                     resolved, sizeof(resolved)) == 0)
+            entry->marquee = strdup(resolved);
+        free(marquee);
+        char *fanart = child_text(game, "fanart");
+        if (fanart && resolve_value(context, relative_dir, fanart,
+                                    resolved, sizeof(resolved)) == 0)
+            entry->fanart = strdup(resolved);
+        free(fanart);
+        char *video = child_text(game, "video");
+        if (video && resolve_value(context, relative_dir, video,
+                                   resolved, sizeof(resolved)) == 0)
+            entry->video = strdup(resolved);
+        free(video);
+        entry->developer = child_text(game, "developer");
+        entry->publisher = child_text(game, "publisher");
+        entry->genre = child_text(game, "genre");
+        entry->players = child_text(game, "players");
+        entry->region = child_text(game, "region");
+        entry->release_date = child_text(game, "releasedate");
+        char *rating = child_text(game, "rating");
+        if (rating) {
+            char *end = NULL;
+            double value = strtod(rating, &end);
+            if (end != rating) {
+                if (value >= 0.0 && value <= 1.0)
+                    value *= 10.0;
+                entry->rating = value;
+                entry->has_rating = 1;
+            }
+            free(rating);
+        }
+        if (!entry->path || !entry->path[0]) {
+            entry_free(entry);
+            continue;
+        }
+        store_entry(context, entry);
+    }
+    xmlFreeDoc(document);
+}
+
+/* ---- filename parsing ------------------------------------------------ */
+
+static int token_allowed(const char *token, size_t length)
+{
+    static const char *allowed[] = {
+        "usa", "europe", "japan", "world", "korea", "china", "taiwan",
+        "brazil", "australia", "canada", "france", "germany", "spain",
+        "italy", "netherlands", "sweden", "russia", "asia", "finland",
+        "denmark", "norway", "poland", "portugal", "mexico", "argentina",
+        "rev", "revision", "disc", "disk", "cd", "side", "tape", "part",
+        "beta", "proto", "prototype", "demo", "preview", "sample",
+        "unlicensed", "unl", "aftermarket", "homebrew", "hack", "translation",
+        "trans", "by", "v", "ver", "version", "en", "fr", "de", "es", "it",
+        "nl", "pt", "ru", "ja", "jp", "ko", "zh", "se", "no", "da", "fi",
+        "pl", "br", "au", "ca", "us", "eu", "uk", "multi", "pal", "ntsc",
+        "n64", "gb", "gbc", "gba", "sgb", "rumble", "bundle", "bonus",
+        "a", "b", "c", "d", "e",
+    };
+    if (!length)
+        return 0;
+    for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); ++i)
+        if (strlen(allowed[i]) == length &&
+            strncasecmp(allowed[i], token, length) == 0)
+            return 1;
+    return 0;
+}
+
+static int group_is_metadata(const char *text)
+{
+    size_t length = strlen(text);
+    if (!length)
+        return 0;
+    int digits = 1;
+    for (size_t i = 0; i < length; ++i)
+        if (!isdigit((unsigned char)text[i]) && text[i] != ' ' &&
+            text[i] != ',' && text[i] != '+' && text[i] != '-' &&
+            text[i] != '.')
+            digits = 0;
+    if (digits)
+        return 1;
+    size_t at = 0;
+    int words = 0;
+    while (at < length) {
+        while (at < length && !isalnum((unsigned char)text[at]))
+            ++at;
+        size_t start = at;
+        while (at < length && isalnum((unsigned char)text[at]))
+            ++at;
+        if (at == start)
+            break;
+        ++words;
+        int numeric = 1;
+        for (size_t t = start; t < at; ++t)
+            if (!isdigit((unsigned char)text[t]))
+                numeric = 0;
+        if (!numeric && !token_allowed(text + start, at - start))
+            return 0;
+    }
+    return words > 0;
+}
+
+static void append_region(char *regions, size_t capacity, const char *name)
+{
+    if (strlen(regions) + strlen(name) + 3 >= capacity)
+        return;
+    if (*regions)
+        strcat(regions, ", ");
+    strcat(regions, name);
+}
+
+static int extract_year(const char *text, int *year)
+{
+    for (const char *p = text; *p; ++p) {
+        if ((p[0] == '1' && p[1] == '9' && isdigit((unsigned char)p[2]) &&
+             isdigit((unsigned char)p[3])) ||
+            (p[0] == '2' && p[1] == '0' && isdigit((unsigned char)p[2]) &&
+             isdigit((unsigned char)p[3]))) {
+            *year = (p[0] - '0') * 1000 + (p[1] - '0') * 100 +
+                    (p[2] - '0') * 10 + (p[3] - '0');
+            return 1;
+        }
+    }
+    return 0;
+}
+
+char *metadata_sort_title(const char *title)
+{
+    size_t length = strlen(title);
+    char *sort = calloc(length + 1, 1);
+    if (!sort)
+        return NULL;
+    size_t used = 0;
+    for (size_t i = 0; i < length; ++i)
+        sort[used++] = (char)tolower((unsigned char)title[i]);
+    while (used && sort[used - 1] == ' ')
+        --used;
+    sort[used] = '\0';
+
+    /* "Legend of Zelda, The" sorts like "Legend of Zelda". */
+    static const char *trailing_articles[] = {", the", ", an", ", a"};
+    for (size_t i = 0; i < sizeof(trailing_articles) / sizeof(trailing_articles[0]); ++i) {
+        size_t suffix = strlen(trailing_articles[i]);
+        if (used > suffix &&
+            strcmp(sort + used - suffix, trailing_articles[i]) == 0) {
+            used -= suffix;
+            while (used && sort[used - 1] == ' ')
+                --used;
+            sort[used] = '\0';
+            break;
+        }
+    }
+
+    const char *start = sort;
+    if (strncmp(start, "the ", 4) == 0)
+        start += 4;
+    else if (strncmp(start, "an ", 3) == 0)
+        start += 3;
+    else if (strncmp(start, "a ", 2) == 0)
+        start += 2;
+    while (*start == ' ')
+        ++start;
+    char *result = strdup(start);
+    free(sort);
+    return result;
+}
+
+static void parse_filename(const char *filename, char **title_out,
+                           char **region_out, char **revision_out,
+                           int *disc_out, int *year_out)
+{
+    size_t length = strlen(filename);
+    const char *dot = strrchr(filename, '.');
+    size_t stem_length = dot ? (size_t)(dot - filename) : length;
+    char *stem = strndup(filename, stem_length);
+    if (!stem)
+        return;
+    /* PICO-8 cartridges are named game.p8.png. */
+    size_t stem_len = strlen(stem);
+    if (stem_len > 3 && strcasecmp(stem + stem_len - 3, ".p8") == 0)
+        stem[stem_len - 3] = '\0';
+
+    char title[CROM_PATH_MAX];
+    size_t title_length = 0;
+    char regions[128] = {0};
+    char revision[64] = {0};
+    int disc = 0;
+    int year = 0;
+
+    /* Count dots to distinguish scene separators from abbreviations such as
+       "Dr. Mario". */
+    int dots = 0;
+    for (size_t i = 0; i < strlen(stem); ++i)
+        if (stem[i] == '.')
+            ++dots;
+
+    for (size_t i = 0; i < strlen(stem); ++i) {
+        char c = stem[i];
+        if (c == '(' || c == '[') {
+            char close = c == '(' ? ')' : ']';
+            size_t end = i + 1;
+            while (end < strlen(stem) && stem[end] != close)
+                ++end;
+            if (end < strlen(stem)) {
+                size_t group_length = end - i - 1;
+                char *group = strndup(stem + i + 1, group_length);
+                if (group) {
+                    char lower[256];
+                    size_t copy = group_length < sizeof(lower) - 1
+                        ? group_length : sizeof(lower) - 1;
+                    for (size_t g = 0; g < copy; ++g)
+                        lower[g] = (char)tolower((unsigned char)group[g]);
+                    lower[copy] = '\0';
+                    static const struct {
+                        const char *needle;
+                        const char *label;
+                    } region_names[] = {
+                        {"usa", "USA"}, {"europe", "Europe"},
+                        {"japan", "Japan"}, {"world", "World"},
+                        {"korea", "Korea"}, {"china", "China"},
+                        {"brazil", "Brazil"}, {"australia", "Australia"},
+                        {"canada", "Canada"}, {"france", "France"},
+                        {"germany", "Germany"}, {"spain", "Spain"},
+                        {"italy", "Italy"}, {"netherlands", "Netherlands"},
+                        {"sweden", "Sweden"}, {"russia", "Russia"},
+                        {"asia", "Asia"},
+                    };
+                    for (size_t r = 0; r < sizeof(region_names) / sizeof(region_names[0]); ++r)
+                        if (strstr(lower, region_names[r].needle))
+                            append_region(regions, sizeof(regions),
+                                          region_names[r].label);
+                    char *rev = strstr(lower, "rev");
+                    if (rev) {
+                        snprintf(revision, sizeof(revision), "%s", group);
+                    }
+                    char *disc_word = strstr(lower, "disc");
+                    if (!disc_word)
+                        disc_word = strstr(lower, "disk");
+                    if (disc_word) {
+                        const char *number = disc_word;
+                        while (*number && !isdigit((unsigned char)*number))
+                            ++number;
+                        if (*number)
+                            disc = atoi(number);
+                    }
+                    int group_year = 0;
+                    if (extract_year(group, &group_year) && !year)
+                        year = group_year;
+                    int remove = c == '[' || group_is_metadata(group);
+                    free(group);
+                    if (remove) {
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+        }
+        if (c == '_' || (c == '.' && dots >= 2))
+            c = ' ';
+        if (title_length + 1 < sizeof(title))
+            title[title_length++] = c;
+    }
+    title[title_length] = '\0';
+
+    /* Collapse whitespace and trim separators. */
+    char clean[CROM_PATH_MAX];
+    size_t clean_length = 0;
+    int space = 0;
+    for (size_t i = 0; i < title_length; ++i) {
+        if (isspace((unsigned char)title[i])) {
+            space = clean_length > 0;
+            continue;
+        }
+        if (space && clean_length + 1 < sizeof(clean))
+            clean[clean_length++] = ' ';
+        space = 0;
+        if (clean_length + 1 < sizeof(clean))
+            clean[clean_length++] = title[i];
+    }
+    clean[clean_length] = '\0';
+    while (clean_length &&
+           (clean[clean_length - 1] == '-' || clean[clean_length - 1] == ' '))
+        clean[--clean_length] = '\0';
+    size_t start = 0;
+    while (clean[start] == '-' || clean[start] == ' ')
+        ++start;
+    if (!clean[start]) {
+        snprintf(clean, sizeof(clean), "%s", filename);
+        start = 0;
+    }
+    *title_out = strdup(clean + start);
+    *region_out = regions[0] ? strdup(regions) : NULL;
+    *revision_out = revision[0] ? strdup(revision) : NULL;
+    *disc_out = disc;
+    *year_out = year;
+    free(stem);
+}
+
+int metadata_year_from_date(const char *text)
+{
+    int year = 0;
+    if (!text)
+        return 0;
+    return extract_year(text, &year) ? year : 0;
+}
+
+/* ---- directory walk -------------------------------------------------- */
+
+static int skip_directory(const char *name)
+{
+    static const char *skipped[] = {
+        "media", "images", "videos", "manuals", "bios", "saves", "states",
+        "system", "tools", "resources", "emulationstation", "node_modules",
+        "__macosx", "lost+found", "$recycle.bin", "system volume information",
+        ".git", ".svn", ".hg", ".stfolder", ".cache",
+    };
+    for (size_t i = 0; i < sizeof(skipped) / sizeof(skipped[0]); ++i)
+        if (strcasecmp(name, skipped[i]) == 0)
+            return 1;
+    return 0;
+}
+
+static int has_sibling(const char *absolute_dir, const char *stem,
+                       const char *extension)
+{
+    char candidate[CROM_PATH_MAX];
+    int written = snprintf(candidate, sizeof(candidate), "%s/%s%s",
+                           absolute_dir, stem, extension);
+    return written > 0 && (size_t)written < sizeof(candidate) &&
+           file_is_regular(candidate);
+}
+
+static int buffer_contains(const unsigned char *data, size_t length,
+                           const char *needle, size_t needle_length)
+{
+    if (!data || !length || !needle_length || needle_length > length)
+        return 0;
+    for (size_t i = 0; i + needle_length <= length; ++i)
+        if (memcmp(data + i, needle, needle_length) == 0)
+            return 1;
+    return 0;
+}
+
+/* A bare .iso in the library root carries no platform hint. The ISO9660
+   directory area near the start of the image names the console's boot
+   folder, which is enough to tell PSP from PlayStation and Saturn. */
+static const char *sniff_iso_platform(const char *absolute)
+{
+    enum { SNIFF_BYTES = 1024 * 1024 };
+    FILE *file = fopen(absolute, "rb");
+    if (!file)
+        return NULL;
+    unsigned char *buffer = malloc(SNIFF_BYTES);
+    if (!buffer) {
+        fclose(file);
+        return NULL;
+    }
+    size_t length = fread(buffer, 1, SNIFF_BYTES, file);
+    fclose(file);
+    const char *platform = NULL;
+    if (buffer_contains(buffer, length, "PSP_GAME", 8))
+        platform = "psp";
+    else if (buffer_contains(buffer, length, "SYSTEM.CNF", 10))
+        platform = "psx";
+    else if (buffer_contains(buffer, length, "SEGA SEGASATURN", 15))
+        platform = "saturn";
+    else if (buffer_contains(buffer, length, "SEGA SEGAKATANA", 15))
+        platform = "dreamcast";
+    free(buffer);
+    return platform;
+}
+
+static int is_iso_image(const char *extension)
+{
+    return strcmp(extension, ".iso") == 0;
+}
+
+static void process_file(scan_context *context, const char *absolute,
+                         const char *relative_dir, const char *name,
+                         const char *platform, const struct stat *info)
+{
+    if (context->failed)
+        return;
+    const char *dot = strrchr(name, '.');
+    if (!dot || dot == name)
+        return;
+    char extension[32];
+    snprintf(extension, sizeof(extension), "%s", dot);
+    for (char *p = extension; *p; ++p)
+        *p = (char)tolower((unsigned char)*p);
+    int has_platform = platform != NULL;
+    /* .iso is generic across disc consoles, so allow a root-level image
+       through to content sniffing instead of dropping it silently. */
+    if (!platform_rom_extension(extension, has_platform) &&
+        !(!has_platform && is_iso_image(extension)))
+        return;
+    const char *detected_platform = platform;
+    if (!detected_platform)
+        detected_platform = platform_slug_for_ext(extension);
+    if (!detected_platform && is_iso_image(extension))
+        detected_platform = sniff_iso_platform(absolute);
+    if (!detected_platform)
+        return;
+
+    char stem[CROM_PATH_MAX];
+    size_t stem_length = (size_t)(dot - name);
+    if (stem_length >= sizeof(stem))
+        return;
+    memcpy(stem, name, stem_length);
+    stem[stem_length] = '\0';
+
+    /* A cue sheet is redundant when a CHD or M3U next to it is indexed. */
+    if (strcmp(extension, ".cue") == 0 &&
+        (has_sibling(absolute, stem, ".chd") ||
+         has_sibling(absolute, stem, ".m3u")))
+        return;
+
+    char relative[CROM_PATH_MAX];
+    int written = relative_dir && *relative_dir
+        ? snprintf(relative, sizeof(relative), "%s/%s", relative_dir, name)
+        : snprintf(relative, sizeof(relative), "%s", name);
+    if (written < 0 || (size_t)written >= sizeof(relative))
+        return;
+
+    game_t game;
+    game_init(&game);
+    game.library_id = context->library_id;
+    game.platform = strdup(detected_platform ? detected_platform : "unknown");
+    game.path = strdup(relative);
+    game.filename = strdup(name);
+    game.size = (long long)info->st_size;
+    game.mtime = (long long)info->st_mtime;
+
+    char *title = NULL;
+    char *region = NULL;
+    char *revision = NULL;
+    int disc = 0;
+    int year = 0;
+    parse_filename(name, &title, &region, &revision, &disc, &year);
+    game.region = region;
+    game.revision = revision;
+    game.disc = disc;
+    game.year = year;
+
+    gamelist_entry *entry = table_lookup(&context->entries, relative);
+    if (entry) {
+        if (entry->name && *entry->name) {
+            free(title);
+            title = strdup(entry->name);
+        }
+        game.description = entry->description ? strdup(entry->description) : NULL;
+        game.developer = entry->developer ? strdup(entry->developer) : NULL;
+        game.publisher = entry->publisher ? strdup(entry->publisher) : NULL;
+        game.genre = entry->genre ? strdup(entry->genre) : NULL;
+        game.players = entry->players ? strdup(entry->players) : NULL;
+        game.release_date = entry->release_date ? strdup(entry->release_date) : NULL;
+        if (entry->region && *entry->region) {
+            free(game.region);
+            game.region = strdup(entry->region);
+        }
+        if (entry->has_rating) {
+            game.rating = entry->rating;
+            game.has_rating = 1;
+        }
+        int gamelist_year = metadata_year_from_date(entry->release_date);
+        if (gamelist_year)
+            game.year = gamelist_year;
+        game.box_art = entry->image ? strdup(entry->image) : NULL;
+        game.screenshot = entry->thumbnail ? strdup(entry->thumbnail) : NULL;
+        game.marquee = entry->marquee ? strdup(entry->marquee) : NULL;
+        game.fanart = entry->fanart ? strdup(entry->fanart) : NULL;
+        game.video = entry->video ? strdup(entry->video) : NULL;
+    }
+    game.title = title ? title : strdup(name);
+    game.sort_title = metadata_sort_title(game.title);
+
+    char art[CROM_PATH_MAX];
+    if (!game.box_art &&
+        find_art(context, relative_dir, stem, "box", art, sizeof(art)) == 0)
+        game.box_art = strdup(art);
+    if (!game.screenshot &&
+        find_art(context, relative_dir, stem, "screenshot", art, sizeof(art)) == 0)
+        game.screenshot = strdup(art);
+    if (!game.marquee &&
+        find_art(context, relative_dir, stem, "marquee", art, sizeof(art)) == 0)
+        game.marquee = strdup(art);
+    if (!game.fanart &&
+        find_art(context, relative_dir, stem, "fanart", art, sizeof(art)) == 0)
+        game.fanart = strdup(art);
+    if (!game.video &&
+        find_art(context, relative_dir, stem, "video", art, sizeof(art)) == 0)
+        game.video = strdup(art);
+
+    if (!game.platform || !game.path || !game.filename || !game.title ||
+        !game.sort_title) {
+        context->failed = 1;
+        snprintf(context->error, sizeof(context->error), "out of memory");
+        game_free(&game);
+        return;
+    }
+    if (db_write_game(context->statement, context->library_id,
+                      context->scan_id, &game) != 0) {
+        context->failed = 1;
+        snprintf(context->error, sizeof(context->error),
+                 "cannot index %s: %s", relative, sqlite3_errmsg(context->database->db));
+        game_free(&game);
+        return;
+    }
+    ++context->games;
+    game_free(&game);
+}
+
+static void scan_directory(scan_context *context, const char *absolute,
+                           const char *relative, const char *platform,
+                           int depth)
+{
+    if (context->failed || depth > 32)
+        return;
+    load_gamelist(context, absolute, relative);
+
+    struct dirent **entries = NULL;
+    int count = scandir(absolute, &entries, NULL, alphasort);
+    if (count < 0)
+        return;
+    for (int i = 0; i < count && !context->failed; ++i) {
+        const char *name = entries[i]->d_name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 ||
+            name[0] == '.') {
+            free(entries[i]);
+            continue;
+        }
+        char child_absolute[CROM_PATH_MAX];
+        int written = snprintf(child_absolute, sizeof(child_absolute), "%s/%s",
+                               absolute, name);
+        if (written < 0 || (size_t)written >= sizeof(child_absolute)) {
+            free(entries[i]);
+            continue;
+        }
+        struct stat info;
+        if (lstat(child_absolute, &info) != 0) {
+            free(entries[i]);
+            continue;
+        }
+        if (S_ISLNK(info.st_mode)) {
+            struct stat target;
+            if (stat(child_absolute, &target) == 0 && S_ISREG(target.st_mode)) {
+                char child_relative[CROM_PATH_MAX];
+                written = relative && *relative
+                    ? snprintf(child_relative, sizeof(child_relative), "%s/%s",
+                               relative, name)
+                    : snprintf(child_relative, sizeof(child_relative), "%s", name);
+                if (written > 0 && (size_t)written < sizeof(child_relative))
+                    process_file(context, child_absolute, relative, name,
+                                 platform, &target);
+            }
+        } else if (S_ISDIR(info.st_mode)) {
+            const char *platform_dir = platform_slug_for_dir(name);
+            if (!platform_dir && skip_directory(name)) {
+                free(entries[i]);
+                continue;
+            }
+            char child_relative[CROM_PATH_MAX];
+            written = relative && *relative
+                ? snprintf(child_relative, sizeof(child_relative), "%s/%s",
+                           relative, name)
+                : snprintf(child_relative, sizeof(child_relative), "%s", name);
+            if (written > 0 && (size_t)written < sizeof(child_relative))
+                scan_directory(context, child_absolute, child_relative,
+                               platform_dir ? platform_dir : platform,
+                               depth + 1);
+        } else if (S_ISREG(info.st_mode)) {
+            process_file(context, child_absolute, relative, name, platform,
+                         &info);
+        }
+        free(entries[i]);
+    }
+    free(entries);
+}
+
+int scan_library(crom_db *database, long library_id, const char *root,
+                 long *games, char *error, size_t error_size)
+{
+    char canonical[CROM_PATH_MAX];
+    if (!realpath(root, canonical)) {
+        if (error && error_size)
+            snprintf(error, error_size, "cannot access %s: %s", root,
+                     strerror(errno));
+        return -1;
+    }
+    struct stat info;
+    if (stat(canonical, &info) != 0 || !S_ISDIR(info.st_mode)) {
+        if (error && error_size)
+            snprintf(error, error_size, "not a directory: %s", root);
+        return -1;
+    }
+
+    scan_context context;
+    memset(&context, 0, sizeof(context));
+    context.database = database;
+    context.library_id = library_id;
+    snprintf(context.root, sizeof(context.root), "%s", canonical);
+    if (db_begin_scan(database, library_id, &context.scan_id,
+                      &context.statement, error, error_size) != 0)
+        return -1;
+
+    const char *base = strrchr(canonical, '/');
+    base = base ? base + 1 : canonical;
+    const char *initial_platform = platform_slug_for_dir(base);
+    scan_directory(&context, canonical, "", initial_platform, 0);
+
+    if (context.failed) {
+        if (error && error_size)
+            snprintf(error, error_size, "%s",
+                     context.error[0] ? context.error : "scan failed");
+        db_abort_scan(database, context.statement);
+        table_free(&context.entries);
+        return -1;
+    }
+    if (db_end_scan(database, context.statement, library_id, context.scan_id,
+                    error, error_size) != 0) {
+        table_free(&context.entries);
+        return -1;
+    }
+    table_free(&context.entries);
+    if (games)
+        *games = context.games;
+    return 0;
+}

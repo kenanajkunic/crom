@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0d10">
+  <title>crom</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" role="img"><path d="M7 9h18a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-3l-3-3H11l-3 3H7a4 4 0 0 1-4-4v-8a4 4 0 0 1 4-4Z"/><circle cx="10.5" cy="17" r="2.6"/><circle cx="21.5" cy="17" r="2.6"/></svg>
+        </span>
+        <span class="brand-text"><strong>crom</strong><small>game library</small></span>
+      </a>
+
+      <nav class="nav" aria-label="Library">
+        <p class="nav-label">Library</p>
+        <div id="nav-main"></div>
+        <p class="nav-label platforms-label">Platforms</p>
+        <div id="nav-platforms"></div>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="mini-stat"><span id="stat-total">0</span><small>games</small></div>
+        <div class="mini-stat"><span id="stat-platforms">0</span><small>systems</small></div>
+        <div class="mini-stat"><span id="stat-favorites">0</span><small>favorites</small></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="icon-btn menu-btn" id="menu-btn" aria-label="Toggle menu">☰</button>
+        <label class="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.35-4.35M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"/></svg>
+          <input id="search" type="search" placeholder="Search your collection…" autocomplete="off" spellcheck="false">
+          <kbd>/</kbd>
+        </label>
+        <label class="select-wrap" title="Sort">
+          <select id="sort">
+            <option value="title">A → Z</option>
+            <option value="added">Recently added</option>
+            <option value="year">Release year</option>
+            <option value="rating">Rating</option>
+            <option value="recent">Recently played</option>
+            <option value="size">Largest</option>
+          </select>
+        </label>
+        <div class="top-actions">
+          <button class="btn primary" id="upload-btn">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7 9m5-5 5 5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+            Upload
+          </button>
+          <button class="icon-btn" id="select-btn" title="Select games" aria-label="Select games">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+          </button>
+          <button class="icon-btn" id="scan-btn" title="Rescan libraries" aria-label="Rescan libraries">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66M20 4v7h-7"/></svg>
+          </button>
+          <button class="icon-btn" id="manage-btn" title="Manage libraries" aria-label="Manage libraries">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.88.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.65 8.9a1.7 1.7 0 0 0-.34-1.88l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.55h.05A1.7 1.7 0 0 0 10 3V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.88-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.05a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <section class="page-head">
+        <div>
+          <p class="eyebrow" id="view-eyebrow">Collection</p>
+          <h1 id="view-title">All games</h1>
+          <p class="view-sub" id="view-sub">Loading your library…</p>
+        </div>
+        <div class="quick-stats" id="quick-stats"></div>
+      </section>
+
+      <div class="filter-chips" id="filter-chips"></div>
+
+      <div class="bulk-bar hidden" id="bulk-bar"></div>
+
+      <section class="grid" id="grid" aria-live="polite"></section>
+      <div class="empty hidden" id="empty">
+        <div class="empty-glyph" aria-hidden="true">▦</div>
+        <h2 id="empty-title">No games yet</h2>
+        <p id="empty-text">Point crom at a folder of ROMs or upload a game to get started.</p>
+        <button class="btn primary" id="empty-action">Add a library</button>
+      </div>
+      <div class="load-row">
+        <button class="btn ghost hidden" id="load-more">Load more games</button>
+      </div>
+      <footer class="footer">
+        <span>crom <span id="version"></span></span>
+        <span id="footer-status">your files stay on this machine</span>
+      </footer>
+    </main>
+  </div>
+
+  <div class="overlay hidden" id="overlay"></div>
+  <aside class="drawer hidden" id="drawer" aria-hidden="true"></aside>
+  <div id="modal-root"></div>
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

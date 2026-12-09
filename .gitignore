@@ -1,0 +1,10 @@
+build/
+games/
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+web/emulatorjs/
+*.plist
+*.o
+*.dSYM/

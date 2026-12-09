@@ -1,0 +1,32 @@
+CC ?= cc
+CFLAGS ?= -O2 -g -Wall -Wextra -Wpedantic -std=c11
+MHD_CFLAGS ?= $(shell pkg-config --cflags libmicrohttpd 2>/dev/null)
+MHD_LIBS ?= $(shell pkg-config --libs libmicrohttpd 2>/dev/null || echo -lmicrohttpd)
+SQLITE_CFLAGS ?= $(shell pkg-config --cflags sqlite3 2>/dev/null)
+SQLITE_LIBS ?= $(shell pkg-config --libs sqlite3 2>/dev/null || echo -lsqlite3)
+XML_CFLAGS ?= $(shell pkg-config --cflags libxml-2.0 2>/dev/null)
+XML_LIBS ?= $(shell pkg-config --libs libxml-2.0 2>/dev/null || echo -lxml2)
+
+SRC = src/server.c src/db.c src/scan.c src/gamelist.c src/platforms.c src/json.c src/util.c
+
+.PHONY: all run test emulatorjs clean
+
+all: build/crom
+
+build/crom: $(SRC) src/crom.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(MHD_CFLAGS) $(SQLITE_CFLAGS) $(XML_CFLAGS) \
+		-DCROM_WEB_ROOT='"web"' \
+		-o $@ $(SRC) $(MHD_LIBS) $(SQLITE_LIBS) $(XML_LIBS) -pthread
+
+run: build/crom
+	./build/crom --library Games=./games
+
+test: build/crom
+	sh tests/smoke.sh
+
+emulatorjs:
+	sh tools/install-emulatorjs.sh --all
+
+clean:
+	rm -rf build

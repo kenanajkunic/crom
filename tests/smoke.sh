@@ -459,6 +459,12 @@ check_contains "root ISO detected as PSP" "$iso" '"platform":"psp"'
 check_contains "root ISO core" "$iso" '"core":"psp"'
 check_contains "root ISO title" "$iso" '"title":"Fake PSP Game"'
 
+printf '==> version tags\n'
+printf 'GBROM' > "$TMP/roms/gb/Version Test (v1.2).gb"
+curl -fsS -X POST "$BASE/api/scan" >/dev/null
+versioned=$(curl -fsS "$BASE/api/games?q=Version%20Test")
+check_contains "version tag stripped from title" "$versioned" '"title":"Version Test"'
+
 printf '==> damaged gamelist\n'
 printf '<gameList><game>' > "$TMP/roms/gb/gamelist.xml"
 curl -fsS -X POST \

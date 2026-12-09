@@ -514,6 +514,19 @@ static void load_gamelist(scan_context *context, const char *absolute_dir,
 
 /* ---- filename parsing ------------------------------------------------ */
 
+/* Version tags such as v1.2 or v3.00 belong to the revision, not the
+   title. */
+static int is_version_token(const char *token, size_t length)
+{
+    if (length < 2 || (token[0] != 'v' && token[0] != 'V') ||
+        !isdigit((unsigned char)token[1]))
+        return 0;
+    for (size_t i = 1; i < length; ++i)
+        if (!isdigit((unsigned char)token[i]) && token[i] != '.')
+            return 0;
+    return 1;
+}
+
 static int token_allowed(const char *token, size_t length)
 {
     static const char *allowed[] = {
@@ -532,6 +545,8 @@ static int token_allowed(const char *token, size_t length)
     };
     if (!length)
         return 0;
+    if (is_version_token(token, length))
+        return 1;
     for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); ++i)
         if (strlen(allowed[i]) == length &&
             strncasecmp(allowed[i], token, length) == 0)

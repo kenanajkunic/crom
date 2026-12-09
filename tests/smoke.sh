@@ -425,6 +425,49 @@ detail=$(curl -fsS "$BASE/api/games/1")
 check_contains "metadata survives rescan" "$detail" '"rating":9.5'
 check_contains "uploaded art survives rescan" "$detail" '"box":true'
 
+printf '==> BIOS\n'
+printf 'CUEDATA' | curl -fsS -X POST --data-binary @- \
+    "$BASE/api/upload?platform=psx&filename=BIOS%20Test.cue" >/dev/null
+psx=$(curl -fsS "$BASE/api/games?q=BIOS%20Test")
+check_contains "bios game indexed" "$psx" '"platform":"psx"'
+psx_id=$(printf '%s' "$psx" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' | head -n 1)
+bios=$(curl -fsS "$BASE/api/bios?library=1")
+check_contains "bios list includes psx" "$bios" '"platform":"psx"'
+printf 'BIOSDATA' | curl -fsS -X POST --data-binary @- \
+    "$BASE/api/bios?platform=psx&library=1&filename=scph5501.bin" >/dev/null
+bios=$(curl -fsS "$BASE/api/bios?library=1")
+check_contains "bios installed" "$bios" '"filename":"scph5501.bin"'
+curl -fsS -o "$TMP/bios.bin" "$BASE/api/games/$psx_id/bios"
+printf 'BIOSDATA' > "$TMP/bios-expected.bin"
+if cmp -s "$TMP/bios.bin" "$TMP/bios-expected.bin"; then
+    ok "bios served"
+else
+    bad "bios served"
+fi
+curl -fsS -o "$TMP/bios-named.bin" \
+    "$BASE/api/games/$psx_id/bios/scph5501.bin"
+if cmp -s "$TMP/bios-named.bin" "$TMP/bios-expected.bin"; then
+    ok "bios served by filename"
+else
+    bad "bios served by filename"
+fi
+check_status "bios unknown filename" 404 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' \
+        "$BASE/api/games/$psx_id/bios/other.bin")"
+check_status "bios head" 200 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -I \
+        "$BASE/api/games/$psx_id/bios/scph5501.bin")"
+check_status "bios filename validated" 400 \
+    "$(printf 'x' | curl -sS -o /dev/null -w '%{http_code}' -X POST \
+        --data-binary @- "$BASE/api/bios?platform=psx&library=1&filename=junk.bin")"
+check_status "bios platform validated" 400 \
+    "$(printf 'x' | curl -sS -o /dev/null -w '%{http_code}' -X POST \
+        --data-binary @- "$BASE/api/bios?platform=nes&library=1&filename=scph5501.bin")"
+curl -fsS -X DELETE "$BASE/api/bios?platform=psx&library=1" >/dev/null
+check_status "bios deleted" 404 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' \
+        "$BASE/api/games/$psx_id/bios")"
+
 printf '==> special characters\n'
 printf 'SPECIALROM' > "$TMP/roms/gb/Rock & Roll \"Live\" <GB>.gb"
 curl -fsS -X POST "$BASE/api/scan" >/dev/null

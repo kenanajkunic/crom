@@ -2444,6 +2444,174 @@ async function openManage() {
   artRow.append(fetchAll, fillDetails);
   body.append(artRow);
 
+  if (libraries.length) {
+    body.append(el('div', 'divider'));
+    const biosTitle = el('div', 'section-title');
+    biosTitle.append(document.createTextNode('BIOS'));
+    body.append(biosTitle);
+    body.append(el('p', 'manage-help',
+      'Firmware for PlayStation, Sega CD, PC-FX, Saturn, 3DO and Atari Lynx. Files live in the library’s bios/<platform>/ folder and are passed to EmulatorJS automatically.'));
+
+    let biosLibrarySelect = null;
+    if (libraries.length > 1) {
+      const libRow = el('div', 'form-row');
+      libRow.append(el('label', '', 'Library'));
+      biosLibrarySelect = el('select');
+      for (const library of libraries) {
+        const option = el('option', '', library.name);
+        option.value = String(library.id);
+        biosLibrarySelect.append(option);
+      }
+      libRow.append(biosLibrarySelect);
+      body.append(libRow);
+    }
+
+    const platformRow = el('div', 'form-row');
+    platformRow.append(el('label', '', 'System'));
+    const biosPlatformSelect = el('select');
+    platformRow.append(biosPlatformSelect);
+    body.append(platformRow);
+
+    const biosStatus = el('p', 'bios-status', '');
+    const biosHint = el('p', 'manage-help', '');
+    body.append(biosStatus, biosHint);
+
+    const biosActions = el('div', 'manage-actions');
+    const biosFile = el('input');
+    biosFile.type = 'file';
+    biosFile.className = 'hidden';
+    const chooseBios = el('button', 'btn', 'Choose BIOS file');
+    chooseBios.type = 'button';
+    const uploadBios = el('button', 'btn primary', 'Upload BIOS');
+    uploadBios.type = 'button';
+    uploadBios.disabled = true;
+    const removeBios = el('button', 'btn danger', 'Remove BIOS');
+    removeBios.type = 'button';
+    removeBios.disabled = true;
+    biosActions.append(chooseBios, uploadBios, removeBios, biosFile);
+    body.append(biosActions);
+
+    let biosEntries = [];
+    let biosPending = null;
+    const biosLibraryId = () => biosLibrarySelect
+      ? biosLibrarySelect.value
+      : String(libraries[0].id);
+
+    const currentBios = () => biosEntries.find((entry) =>
+      entry.platform === biosPlatformSelect.value);
+
+    function updateBiosStatus() {
+      const entry = currentBios();
+      biosStatus.className = 'bios-status';
+      if (!entry) {
+        biosStatus.textContent = '';
+        biosHint.textContent = '';
+        removeBios.disabled = true;
+        return;
+      }
+      if (entry.present) {
+        biosStatus.textContent = `Installed: ${entry.filename}`;
+        biosStatus.classList.add('ok');
+      } else if (entry.required) {
+        biosStatus.textContent = 'Missing — this system needs a BIOS to boot games.';
+        biosStatus.classList.add('warn');
+      } else {
+        biosStatus.textContent = 'Not installed (optional, but some games need it).';
+      }
+      biosHint.textContent = `Expected file: ${entry.accepted.join(', ')}`;
+      removeBios.disabled = !entry.present;
+    }
+
+    async function refreshBios(preserve) {
+      const previous = preserve || biosPlatformSelect.value;
+      const data = await api(`/api/bios?library=${encodeURIComponent(biosLibraryId())}`);
+      biosEntries = data.platforms || [];
+      biosPlatformSelect.replaceChildren();
+      for (const entry of biosEntries) {
+        const option = el('option', '',
+          `${entry.name}${entry.required ? '' : ' (optional)'}`);
+        option.value = entry.platform;
+        biosPlatformSelect.append(option);
+      }
+      if (previous && biosEntries.some((entry) => entry.platform === previous))
+        biosPlatformSelect.value = previous;
+      updateBiosStatus();
+    }
+
+    if (biosLibrarySelect) {
+      biosLibrarySelect.addEventListener('change', () => {
+        biosPending = null;
+        biosFile.value = '';
+        chooseBios.textContent = 'Choose BIOS file';
+        uploadBios.disabled = true;
+        refreshBios().catch((error) => toast(error.message, 'error'));
+      });
+    }
+    biosPlatformSelect.addEventListener('change', updateBiosStatus);
+    chooseBios.addEventListener('click', () => biosFile.click());
+    biosFile.addEventListener('change', () => {
+      biosPending = (biosFile.files && biosFile.files[0]) || null;
+      if (!biosPending) {
+        chooseBios.textContent = 'Choose BIOS file';
+        uploadBios.disabled = true;
+        return;
+      }
+      chooseBios.textContent = `${biosPending.name} · ${formatSize(biosPending.size)}`;
+      uploadBios.disabled = false;
+    });
+
+    uploadBios.addEventListener('click', async () => {
+      if (!biosPending) return;
+      const platform = biosPlatformSelect.value;
+      uploadBios.disabled = true;
+      uploadBios.textContent = 'Uploading…';
+      try {
+        const params = new URLSearchParams({
+          platform,
+          library: biosLibraryId(),
+          filename: biosPending.name,
+        });
+        const response = await fetch(`/api/bios?${queryString(params)}`, {
+          method: 'POST',
+          body: biosPending,
+          credentials: 'same-origin',
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok)
+          throw new Error((data && data.error) || `Upload failed (${response.status})`);
+        toast('BIOS installed', 'success');
+        biosPending = null;
+        biosFile.value = '';
+        chooseBios.textContent = 'Choose BIOS file';
+        await refreshBios(platform);
+      } catch (error) {
+        toast(error.message, 'error');
+      } finally {
+        uploadBios.textContent = 'Upload BIOS';
+        uploadBios.disabled = !biosPending;
+      }
+    });
+
+    removeBios.addEventListener('click', async () => {
+      const entry = currentBios();
+      if (!entry || !entry.present) return;
+      if (!confirm(`Remove ${entry.filename}?`)) return;
+      try {
+        const params = new URLSearchParams({
+          platform: entry.platform,
+          library: biosLibraryId(),
+        });
+        await api(`/api/bios?${queryString(params)}`, { method: 'DELETE' });
+        toast('BIOS removed', 'success');
+        await refreshBios(entry.platform);
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
+
+    refreshBios().catch((error) => toast(error.message, 'error'));
+  }
+
   modal.append(body);
 
   const foot = el('div', 'modal-foot');

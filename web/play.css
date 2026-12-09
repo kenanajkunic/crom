@@ -187,6 +187,13 @@
 .side-count { color: var(--dim); letter-spacing: 0; text-transform: none; }
 .side-saves { display: flex; flex-direction: column; gap: 6px; }
 .side-note { margin: 0; color: var(--dim); font-size: 10.5px; line-height: 1.5; }
+.bios-note {
+  margin: 7px 0 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--accent);
+}
+.bios-note.warn { color: var(--danger); }
 
 .side-save {
   display: flex;

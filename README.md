@@ -185,6 +185,29 @@ Each platform is mapped to an EmulatorJS system ID in `src/platforms.c`
 Intellivision, Dreamcast, and so on) simply show a "no emulator" message
 instead of the player.
 
+### BIOS files
+
+Some systems need firmware before they will boot. crom looks for BIOS files in
+these places, in order:
+
+- `<library>/bios/<platform>/<name>`
+- `<library>/bios/<name>`
+- `$XDG_STATE_HOME/crom/bios/<platform>/<name>`
+- `$XDG_STATE_HOME/crom/bios/<name>`
+
+Upload them from **Manage libraries → BIOS**, or copy them into place and
+reload the player (no rescan needed). The player passes the file to EmulatorJS
+via `EJS_biosUrl` and shows a warning when a required BIOS is missing.
+
+| Platform | Required | Accepted filenames |
+| --- | --- | --- |
+| PlayStation | optional | `scph5501.bin`, `scph5500.bin`, `scph5502.bin`, `scph1001.bin`, `scph7001.bin` |
+| Sega CD | yes | `bios_CD_U.bin`, `bios_CD_E.bin`, `bios_CD_J.bin` |
+| PC-FX | yes | `pcfx.rom` |
+| Saturn | yes | `sega_101.bin`, `mpr-17933.bin` |
+| 3DO | yes | `panafz10.bin`, `panafz1.bin`, `panafz10e.bin` |
+| Atari Lynx | yes | `lynxboot.img` |
+
 Save RAM and save states are stored on the server under
 `$XDG_STATE_HOME/crom/saves/<game-id>/<save|state>/<filename>`. The player
 uploads SRAM when the emulator writes it and on the "Sync saves" button; the
@@ -215,8 +238,8 @@ trusted network.
 Uploads and save writes stream into a temporary file in the destination
 directory and are renamed into place only after the body completes. Paths are
 validated so requests cannot escape a library or the state directory. Uploads
-are capped at 8 GB for ROMs, 128 MB for saves and 32 MB for artwork, and
-artwork must actually be a PNG, JPEG, GIF or WebP file.
+are capped at 8 GB for ROMs, 128 MB for saves, 32 MB for artwork and 16 MB for
+BIOS files, and artwork must actually be a PNG, JPEG, GIF or WebP file.
 
 Write requests that a browser marks as cross-origin (`Origin` header) are
 rejected, which blocks CSRF from another site. Non-browser clients such as
@@ -236,6 +259,10 @@ then writes a fresh file.
 | GET | `/api/games` | paged list; filters `platform`, `q`, `favorite`, `status`, `library`, `sort`, `limit` (max 10000), `offset` |
 | GET | `/api/games/<id>` | full game record, including saves |
 | GET | `/api/games/<id>/rom` | ROM download (supports range requests) |
+| GET | `/api/games/<id>/bios/<filename>` | BIOS file for the game's system (filename must match the configured BIOS) |
+| GET | `/api/bios?library=<id>` | BIOS status for every supported system |
+| POST | `/api/bios?platform=psx&library=1&filename=scph5501.bin` | upload a BIOS (raw body) |
+| DELETE | `/api/bios?platform=psx&library=1` | remove a BIOS |
 | GET | `/api/games/<id>/art?kind=box` | artwork (`box`, `screenshot`, `marquee`, `fanart`, `video`) |
 | POST | `/api/games/<id>/art?kind=box&ext=png` | upload artwork (raw body, `png`/`jpg`/`webp`/`gif`) |
 | GET | `/api/games/<id>/video` | video download |
@@ -272,6 +299,6 @@ make test
 a temporary port and exercises scanning, metadata editing, gamelist escaping
 and damaged-file repair, downloads, artwork validation, user updates, save
 upload/download/delete (including percent signs in filenames), ROM uploads,
-root-level gamelists, library management, cross-origin write rejection,
-conditional requests and Basic auth. It exits non-zero on the first failure and
-cleans up after itself.
+root-level gamelists, BIOS upload/download, library management, cross-origin
+write rejection, conditional requests and Basic auth. It exits non-zero on the
+first failure and cleans up after itself.

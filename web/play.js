@@ -17,6 +17,7 @@ const status = {
   autosaveTimer: null,
   uploadFile: null,
   played: false,
+  bios: null,
 };
 
 function el(tag, className, text) {
@@ -142,6 +143,24 @@ function renderHeader() {
     $('#upload-button').disabled = true;
     $('#sync-status').textContent = 'Writes are disabled for this client';
   }
+  renderBiosNote();
+}
+
+function renderBiosNote() {
+  const note = $('#bios-note');
+  const bios = status.bios;
+  if (!bios) {
+    note.classList.add('hidden');
+    return;
+  }
+  note.classList.remove('hidden');
+  note.classList.toggle('warn', !bios.present && bios.required);
+  if (bios.present)
+    note.textContent = `BIOS: ${bios.filename}`;
+  else if (bios.required)
+    note.textContent = `No BIOS found — ${bios.name} needs one. Upload it under Libraries → BIOS.`;
+  else
+    note.textContent = 'No BIOS installed (optional); some games may not boot.';
 }
 
 function fallbackCover() {
@@ -288,6 +307,12 @@ async function startEmulator() {
   window.EJS_core = game.core;
   window.EJS_gameUrl = `/api/games/${game.id}/rom`;
   window.EJS_gameName = game.title;
+  if (status.bios && status.bios.present) {
+    /* EmulatorJS names the file after the URL's last segment, so the BIOS
+       filename must be part of the URL for the core to find it. */
+    window.EJS_biosUrl =
+      `/api/games/${game.id}/bios/${encodeURIComponent(status.bios.filename)}`;
+  }
   window.EJS_pathtodata = '/emulatorjs/';
   window.EJS_startOnLoaded = true;
   window.EJS_color = '#74f2b4';
@@ -569,6 +594,14 @@ async function init() {
     status.game = game;
     status.config = config;
     status.saves = Array.isArray(game.saves) ? game.saves : [];
+    try {
+      const bios = await api(
+        `/api/bios?library=${encodeURIComponent(game.libraryId)}`);
+      status.bios = (bios.platforms || []).find((entry) =>
+        entry.platform === game.platform) || null;
+    } catch (_) {
+      status.bios = null;
+    }
     renderHeader();
     renderSaves();
     await startEmulator();

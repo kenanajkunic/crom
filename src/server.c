@@ -47,6 +47,7 @@ enum request_kind {
     REQUEST_ROM_UPLOAD,
     REQUEST_SAVE_UPLOAD,
     REQUEST_ART_UPLOAD,
+    REQUEST_BIOS_UPLOAD,
 };
 
 struct request_state {
@@ -62,6 +63,8 @@ struct request_state {
     char save_filename[256];
     char art_kind[16];
     char art_relative[CROM_PATH_MAX];
+    char bios_platform[32];
+    char bios_filename[256];
     long long size;
     int overwrite;
     int too_large;
@@ -71,6 +74,7 @@ struct request_state {
 #define CROM_MAX_ROM_UPLOAD (8LL * 1024 * 1024 * 1024)
 #define CROM_MAX_SAVE_UPLOAD (128LL * 1024 * 1024)
 #define CROM_MAX_ART_UPLOAD (32LL * 1024 * 1024)
+#define CROM_MAX_BIOS_UPLOAD (16LL * 1024 * 1024)
 
 static long long upload_limit(enum request_kind kind)
 {
@@ -78,6 +82,8 @@ static long long upload_limit(enum request_kind kind)
         return CROM_MAX_ROM_UPLOAD;
     if (kind == REQUEST_ART_UPLOAD)
         return CROM_MAX_ART_UPLOAD;
+    if (kind == REQUEST_BIOS_UPLOAD)
+        return CROM_MAX_BIOS_UPLOAD;
     return CROM_MAX_SAVE_UPLOAD;
 }
 
@@ -223,6 +229,79 @@ static library_t *library_by_id(long id)
         if (libraries[i].id == id)
             return &libraries[i];
     return NULL;
+}
+
+/* ---- BIOS files ------------------------------------------------------ */
+
+typedef struct {
+    const char *slug;
+    int required;
+    const char *names[8];
+} bios_platform_t;
+
+static const bios_platform_t bios_platforms[] = {
+    {"psx", 0, {"scph5501.bin", "scph5500.bin", "scph5502.bin",
+                "scph1001.bin", "scph7001.bin", NULL}},
+    {"segacd", 1, {"bios_CD_U.bin", "bios_CD_E.bin", "bios_CD_J.bin", NULL}},
+    {"pcfx", 1, {"pcfx.rom", NULL}},
+    {"saturn", 1, {"sega_101.bin", "mpr-17933.bin", NULL}},
+    {"3do", 1, {"panafz10.bin", "panafz1.bin", "panafz10e.bin", NULL}},
+    {"lynx", 1, {"lynxboot.img", NULL}},
+};
+
+static const bios_platform_t *bios_spec(const char *slug)
+{
+    if (!slug)
+        return NULL;
+    for (size_t i = 0; i < sizeof(bios_platforms) / sizeof(bios_platforms[0]); ++i)
+        if (strcmp(bios_platforms[i].slug, slug) == 0)
+            return &bios_platforms[i];
+    return NULL;
+}
+
+/* Look for a BIOS in the library first, then in the shared state directory.
+   Returns 0 when found, 1 when the platform needs no BIOS, 2 when missing. */
+static int bios_find_path(library_t *library, const char *slug, char *out,
+                          size_t capacity, const char **name_out)
+{
+    static const char *locations[] = {"%s/bios/%s/%s", "%s/bios/%s"};
+    const bios_platform_t *spec = bios_spec(slug);
+    if (!spec)
+        return 1;
+    for (size_t i = 0; spec->names[i]; ++i) {
+        const char *name = spec->names[i];
+        const char *bases[2] = {library ? library->path : NULL,
+                                database.state_dir};
+        for (size_t b = 0; b < sizeof(bases) / sizeof(bases[0]); ++b) {
+            if (!bases[b] || !*bases[b])
+                continue;
+            for (size_t l = 0; l < sizeof(locations) / sizeof(locations[0]); ++l) {
+                char candidate[CROM_PATH_MAX];
+                int written = l == 0
+                    ? snprintf(candidate, sizeof(candidate), locations[l],
+                               bases[b], slug, name)
+                    : snprintf(candidate, sizeof(candidate), locations[l],
+                               bases[b], name);
+                if (written < 0 || (size_t)written >= sizeof(candidate))
+                    continue;
+                if (access(candidate, R_OK) == 0) {
+                    snprintf(out, capacity, "%s", candidate);
+                    if (name_out)
+                        *name_out = name;
+                    return 0;
+                }
+            }
+        }
+    }
+    return 2;
+}
+
+static library_t *bios_library(struct MHD_Connection *connection)
+{
+    long library_id = query_long(connection, "library", 0);
+    if (library_id)
+        return library_by_id(library_id);
+    return library_count == 1 ? &libraries[0] : NULL;
 }
 
 static int peer_is_loopback(struct MHD_Connection *connection)
@@ -922,6 +1001,111 @@ static enum MHD_Result api_game_file(struct MHD_Connection *connection, long id,
     return queued;
 }
 
+static enum MHD_Result api_bios_list(struct MHD_Connection *connection)
+{
+    if (!library_count)
+        return send_error(connection, MHD_HTTP_NOT_FOUND, "no libraries");
+    library_t *library = bios_library(connection);
+    if (!library) {
+        return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                          "library is ambiguous; choose one");
+    }
+    strbuf body;
+    sb_init(&body);
+    sb_puts(&body, "{\"platforms\":[");
+    for (size_t i = 0; i < sizeof(bios_platforms) / sizeof(bios_platforms[0]);
+         ++i) {
+        const bios_platform_t *spec = &bios_platforms[i];
+        char path[CROM_PATH_MAX];
+        const char *name = NULL;
+        int present =
+            bios_find_path(library, spec->slug, path, sizeof(path), &name) == 0;
+        if (i)
+            sb_putc(&body, ',');
+        sb_puts(&body, "{\"platform\":");
+        sb_json_string(&body, spec->slug);
+        sb_puts(&body, ",\"name\":");
+        sb_json_string(&body, platform_name(spec->slug));
+        sb_printf(&body, ",\"required\":%s,\"present\":%s",
+                  spec->required ? "true" : "false",
+                  present ? "true" : "false");
+        sb_puts(&body, ",\"filename\":");
+        if (present && name)
+            sb_json_string(&body, name);
+        else
+            sb_puts(&body, "null");
+        sb_puts(&body, ",\"accepted\":[");
+        for (size_t n = 0; spec->names[n]; ++n) {
+            if (n)
+                sb_putc(&body, ',');
+            sb_json_string(&body, spec->names[n]);
+        }
+        sb_puts(&body, "]}");
+    }
+    sb_puts(&body, "]}");
+    enum MHD_Result result = send_json(connection, MHD_HTTP_OK, &body);
+    sb_free(&body);
+    return result;
+}
+
+static enum MHD_Result api_game_bios(struct MHD_Connection *connection,
+                                     long id, const char *requested)
+{
+    game_t game;
+    char error[512] = {0};
+    int result = db_get_game(&database, id, &game, error, sizeof(error));
+    if (result == 1)
+        return send_error(connection, MHD_HTTP_NOT_FOUND, "game not found");
+    if (result != 0) {
+        game_free(&game);
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          error[0] ? error : "cannot read game");
+    }
+    library_t *library = library_by_id(game.library_id);
+    char path[CROM_PATH_MAX];
+    const char *name = NULL;
+    int found = library
+        ? bios_find_path(library, game.platform, path, sizeof(path), &name)
+        : 2;
+    if (found != 0) {
+        game_free(&game);
+        return send_error(connection, MHD_HTTP_NOT_FOUND,
+                          "no BIOS for this platform");
+    }
+    if (requested && *requested && strcasecmp(requested, name) != 0) {
+        game_free(&game);
+        return send_error(connection, MHD_HTTP_NOT_FOUND, "BIOS not available");
+    }
+    char *disposition = content_disposition(name, 1);
+    enum MHD_Result queued = serve_file(connection, path,
+                                        "application/octet-stream", disposition,
+                                        "private, no-store");
+    free(disposition);
+    game_free(&game);
+    return queued;
+}
+
+static enum MHD_Result api_bios_delete(struct MHD_Connection *connection)
+{
+    const char *platform = query_value(connection, "platform");
+    const bios_platform_t *spec = bios_spec(platform);
+    if (!spec)
+        return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                          "this platform does not use a BIOS file");
+    library_t *library = bios_library(connection);
+    if (!library && library_count > 1)
+        return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                          "library is ambiguous; choose one");
+    char path[CROM_PATH_MAX];
+    const char *name = NULL;
+    if (bios_find_path(library, spec->slug, path, sizeof(path), &name) != 0)
+        return send_error(connection, MHD_HTTP_NOT_FOUND, "BIOS not found");
+    if (unlink(path) != 0)
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          "cannot delete BIOS file");
+    return send_ok(connection);
+}
+
 static enum MHD_Result api_update_user(struct MHD_Connection *connection,
                                        long id)
 {
@@ -1385,6 +1569,95 @@ static int platform_directory(library_t *library, const char *slug, char *out,
 static enum MHD_Result finish_upload(struct MHD_Connection *connection,
                                      struct request_state *state);
 
+static enum MHD_Result begin_bios_upload(struct MHD_Connection *connection,
+                                         struct request_state *state)
+{
+    const char *platform = query_value(connection, "platform");
+    const bios_platform_t *spec = bios_spec(platform);
+    if (!spec)
+        return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                          "this platform does not use a BIOS file");
+    const char *raw_filename = query_value(connection, "filename");
+    if (!raw_filename || !*raw_filename)
+        return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                          "a filename is required");
+    char filename[256];
+    sanitize_filename(raw_filename, filename, sizeof(filename));
+    const char *canonical = NULL;
+    for (size_t i = 0; spec->names[i]; ++i) {
+        if (strcasecmp(spec->names[i], filename) == 0) {
+            canonical = spec->names[i];
+            break;
+        }
+    }
+    if (!canonical) {
+        char accepted[256] = {0};
+        for (size_t i = 0; spec->names[i]; ++i) {
+            size_t used = strlen(accepted);
+            if (used && used + 2 < sizeof(accepted))
+                strncat(accepted, ", ", sizeof(accepted) - used - 1);
+            used = strlen(accepted);
+            strncat(accepted, spec->names[i], sizeof(accepted) - used - 1);
+        }
+        char message[512];
+        snprintf(message, sizeof(message), "filename must be one of: %s",
+                 accepted);
+        return send_error(connection, MHD_HTTP_BAD_REQUEST, message);
+    }
+    long library_id = query_long(connection, "library", 0);
+    library_t *library = library_id ? library_by_id(library_id) : NULL;
+    if (!library && library_count == 1)
+        library = &libraries[0];
+    if (!library)
+        return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                          "library is ambiguous; choose one");
+
+    char relative[CROM_PATH_MAX];
+    int written = snprintf(relative, sizeof(relative), "bios/%s", spec->slug);
+    if (written < 0 || (size_t)written >= sizeof(relative))
+        return send_error(connection, MHD_HTTP_BAD_REQUEST, "path too long");
+    char directory[CROM_PATH_MAX];
+    if (make_path(library->path, relative, directory, sizeof(directory)) != 0)
+        return send_error(connection, MHD_HTTP_BAD_REQUEST, "path too long");
+    char error[512] = {0};
+    if (mkdir_p(directory, error, sizeof(error)) != 0)
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          error[0] ? error : "cannot create BIOS directory");
+    char destination[CROM_PATH_MAX];
+    written = snprintf(destination, sizeof(destination), "%s/%s", directory,
+                       canonical);
+    if (written < 0 || (size_t)written >= sizeof(destination))
+        return send_error(connection, MHD_HTTP_BAD_REQUEST, "path too long");
+    char temporary[CROM_PATH_MAX];
+    written = snprintf(temporary, sizeof(temporary), "%s/.crom-upload-XXXXXX",
+                       directory);
+    if (written < 0 || (size_t)written >= sizeof(temporary))
+        return send_error(connection, MHD_HTTP_BAD_REQUEST, "path too long");
+    int fd = mkstemp(temporary);
+    if (fd < 0)
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          "cannot create BIOS upload file");
+    fchmod(fd, 0644);
+    FILE *file = fdopen(fd, "wb");
+    if (!file) {
+        close(fd);
+        unlink(temporary);
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          "cannot open BIOS upload file");
+    }
+    state->kind = REQUEST_BIOS_UPLOAD;
+    state->file = file;
+    state->library_id = library->id;
+    state->overwrite = 1;
+    snprintf(state->bios_platform, sizeof(state->bios_platform), "%s",
+             spec->slug);
+    snprintf(state->bios_filename, sizeof(state->bios_filename), "%s",
+             canonical);
+    snprintf(state->temporary, sizeof(state->temporary), "%s", temporary);
+    snprintf(state->destination, sizeof(state->destination), "%s", destination);
+    return MHD_YES;
+}
+
 static enum MHD_Result begin_rom_upload(struct MHD_Connection *connection,
                                         struct request_state *state)
 {
@@ -1813,6 +2086,21 @@ static enum MHD_Result finish_upload(struct MHD_Connection *connection,
         sb_free(&body);
         return queued;
     }
+    if (state->kind == REQUEST_BIOS_UPLOAD) {
+        if (rename(state->temporary, state->destination) != 0)
+            return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                              "cannot finish BIOS upload");
+        strbuf body;
+        sb_init(&body);
+        sb_puts(&body, "{\"ok\":true,\"bios\":{\"platform\":");
+        sb_json_string(&body, state->bios_platform);
+        sb_puts(&body, ",\"filename\":");
+        sb_json_string(&body, state->bios_filename);
+        sb_puts(&body, "}}");
+        enum MHD_Result queued = send_json(connection, MHD_HTTP_OK, &body);
+        sb_free(&body);
+        return queued;
+    }
     if (rename(state->temporary, state->destination) != 0)
         return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                           "cannot finish save upload");
@@ -1847,6 +2135,8 @@ static enum request_kind upload_route_kind(const char *method, const char *url,
         return REQUEST_NORMAL;
     if (strcmp(url, "/api/upload") == 0)
         return REQUEST_ROM_UPLOAD;
+    if (strcmp(url, "/api/bios") == 0)
+        return REQUEST_BIOS_UPLOAD;
     const char *rest = NULL;
     if (parse_path_id(url, "/api/games/", game_id, &rest)) {
         if (strcmp(rest, "/saves") == 0)
@@ -1868,6 +2158,8 @@ static enum MHD_Result route_get(struct MHD_Connection *connection,
     }
     if (strcmp(url, "/api/config") == 0)
         return api_config(connection);
+    if (strcmp(url, "/api/bios") == 0)
+        return api_bios_list(connection);
     if (strcmp(url, "/api/libraries") == 0) {
         strbuf body;
         sb_init(&body);
@@ -1903,6 +2195,11 @@ static enum MHD_Result route_get(struct MHD_Connection *connection,
             return api_game_detail(connection, id);
         if (strcmp(rest, "/rom") == 0)
             return api_game_file(connection, id, "rom");
+        if (strncmp(rest, "/bios", 5) == 0 &&
+            (rest[5] == '\0' || rest[5] == '/')) {
+            const char *bios_name = rest[5] == '/' ? rest + 6 : NULL;
+            return api_game_bios(connection, id, bios_name);
+        }
         if (strcmp(rest, "/art") == 0)
             return api_game_file(connection, id, "art");
         if (strcmp(rest, "/video") == 0)
@@ -1980,6 +2277,8 @@ static enum MHD_Result route_delete(struct MHD_Connection *connection,
     if (!write_origin_allowed(connection))
         return send_error(connection, MHD_HTTP_FORBIDDEN,
                           "cross-origin writes are not allowed");
+    if (strcmp(url, "/api/bios") == 0)
+        return api_bios_delete(connection);
     long id = 0;
     const char *rest = NULL;
     if (parse_path_id(url, "/api/games/", &id, &rest) &&
@@ -2071,6 +2370,8 @@ static enum MHD_Result access_handler(void *cls,
                 result = begin_rom_upload(connection, state);
             else if (upload == REQUEST_ART_UPLOAD)
                 result = begin_art_upload(connection, state, game_id);
+            else if (upload == REQUEST_BIOS_UPLOAD)
+                result = begin_bios_upload(connection, state);
             else
                 result = begin_save_upload(connection, state, game_id);
             if (result != MHD_YES)

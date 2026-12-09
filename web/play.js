@@ -1,5 +1,8 @@
 'use strict';
 
+const UI_LOCALE = 'en-US';
+const ART_CACHE_VERSION = '2';
+
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
@@ -46,8 +49,9 @@ function formatSize(bytes) {
 
 function formatDate(seconds) {
   if (!seconds) return 'never';
-  return new Date(seconds * 1000).toLocaleString(undefined, {
+  return new Date(seconds * 1000).toLocaleString(UI_LOCALE, {
     month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+    hour12: false,
   });
 }
 
@@ -117,7 +121,7 @@ function renderHeader() {
   cover.replaceChildren();
   if (game.art && game.art.box) {
     const img = el('img');
-    img.src = `/api/games/${game.id}/art?kind=box`;
+    img.src = `/api/games/${game.id}/art?kind=box&v=${ART_CACHE_VERSION}`;
     img.alt = '';
     img.addEventListener('error', () => {
       img.remove();
@@ -405,7 +409,7 @@ async function syncNow() {
       uploaded++;
     }
     if (uploaded) {
-      setStatus(`Synced ${uploaded} file${uploaded === 1 ? '' : 's'} at ${new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`);
+      setStatus(`Synced ${uploaded} file${uploaded === 1 ? '' : 's'} at ${new Date().toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit', hour12: false })}`);
       toast('Saves synced to the server', 'success');
     } else {
       setStatus('Nothing new to sync yet');
@@ -432,7 +436,7 @@ async function autosave() {
     if (!file || !file.byteLength) return;
     status.syncing = true;
     await uploadBytes('save', safeName('srm'), file);
-    setStatus(`Autosaved SRAM at ${new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`);
+    setStatus(`Autosaved SRAM at ${new Date().toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit', hour12: false })}`);
   } catch (_) {
     /* autosave is best-effort */
   } finally {

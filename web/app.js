@@ -1,5 +1,8 @@
 'use strict';
 
+const UI_LOCALE = 'en-US';
+const ART_CACHE_VERSION = '2';
+
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
@@ -89,8 +92,10 @@ function platformName(slug) {
 }
 
 function artUrl(game, kind = 'box') {
-  const version = state.artStamp ? `&v=${state.artStamp}` : '';
-  return `/api/games/${game.id}/art?kind=${kind}${version}`;
+  const version = state.artStamp
+    ? `${ART_CACHE_VERSION}-${state.artStamp}`
+    : ART_CACHE_VERSION;
+  return `/api/games/${game.id}/art?kind=${kind}&v=${version}`;
 }
 
 /* Cover art without an API key: the libretro-thumbnails project keeps one
@@ -652,15 +657,16 @@ function formatSize(bytes) {
 
 function formatDate(seconds) {
   if (!seconds) return '';
-  return new Date(seconds * 1000).toLocaleDateString(undefined, {
+  return new Date(seconds * 1000).toLocaleDateString(UI_LOCALE, {
     year: 'numeric', month: 'short', day: 'numeric',
   });
 }
 
 function formatDateTime(seconds) {
   if (!seconds) return '';
-  return new Date(seconds * 1000).toLocaleString(undefined, {
+  return new Date(seconds * 1000).toLocaleString(UI_LOCALE, {
     month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+    hour12: false,
   });
 }
 
@@ -798,7 +804,7 @@ function renderHead() {
   $('#view-title').textContent = view.title;
   $('#view-eyebrow').textContent = view.eyebrow;
   const count = state.total;
-  const parts = [`${count.toLocaleString()} ${count === 1 ? 'game' : 'games'}`];
+  const parts = [`${count.toLocaleString(UI_LOCALE)} ${count === 1 ? 'game' : 'games'}`];
   if (state.filters.q) parts.push(`matching “${state.filters.q}”`);
   if (state.filters.platform) parts.push(`on ${platformName(state.filters.platform)}`);
   if (state.filters.favorite) parts.push('in your favorites');
@@ -807,7 +813,7 @@ function renderHead() {
 
   const known = state.platforms.filter((p) => p.count > 0).length;
   const stats = [
-    ['Games', count.toLocaleString()],
+    ['Games', count.toLocaleString(UI_LOCALE)],
     ['Platforms', String(known)],
     ['Favorites', String(favoriteCount())],
     ['Playing', String(playingCount())],
@@ -834,7 +840,7 @@ function renderStats() {
   const totals = typeof state.platformsTotal === 'number'
     ? state.platformsTotal
     : state.platforms.reduce((sum, p) => sum + p.count, 0);
-  $('#stat-total').textContent = totals.toLocaleString();
+  $('#stat-total').textContent = totals.toLocaleString(UI_LOCALE);
   $('#stat-platforms').textContent = String(known.length);
   $('#stat-favorites').textContent = String(state.favorites || 0);
   renderHead();
@@ -845,7 +851,7 @@ function navItem(icon, name, count, active, onClick) {
   button.type = 'button';
   button.append(el('span', 'nav-icon', icon));
   button.append(el('span', 'nav-name', name));
-  if (count !== null && count !== undefined) button.append(el('span', 'nav-count', count.toLocaleString()));
+  if (count !== null && count !== undefined) button.append(el('span', 'nav-count', count.toLocaleString(UI_LOCALE)));
   button.addEventListener('click', onClick);
   return button;
 }
@@ -1032,7 +1038,7 @@ function renderGrid() {
 
   const more = $('#load-more');
   more.classList.toggle('hidden', state.games.length >= state.total || !state.games.length);
-  more.textContent = `Load more (${Math.max(0, state.total - state.games.length).toLocaleString()} left)`;
+  more.textContent = `Load more (${Math.max(0, state.total - state.games.length).toLocaleString(UI_LOCALE)} left)`;
 }
 
 function updateCardFavorite(game) {
@@ -1623,9 +1629,14 @@ function openUpload() {
 
   let selectedFile = null;
   function chooseFile(file) {
-    if (!file) return;
-    selectedFile = file;
+    selectedFile = file || null;
+    if (!file) {
+      fileName.textContent = '';
+      submit.disabled = true;
+      return;
+    }
     fileName.textContent = `${file.name} · ${formatSize(file.size)}`;
+    submit.disabled = false;
   }
   input.addEventListener('change', () => chooseFile(input.files && input.files[0]));
   drop.addEventListener('dragover', (event) => { event.preventDefault(); drop.classList.add('dragover'); });
@@ -1654,6 +1665,7 @@ function openUpload() {
   cancel.addEventListener('click', closeModal);
   const submit = el('button', 'btn primary', 'Upload');
   submit.type = 'button';
+  submit.disabled = true;
   foot.append(cancel, submit);
   modal.append(foot);
 
@@ -1730,7 +1742,7 @@ function openMetadataEditor(game) {
     closeModal();
   }
 
-  const modal = el('div', 'modal');
+  const modal = el('div', 'modal editor');
   const head = el('div', 'modal-head');
   const headText = el('div');
   headText.append(el('h2', '', 'Edit metadata'));
@@ -1843,9 +1855,9 @@ function openMetadataEditor(game) {
     }
   });
 
-  const splitOne = el('div', 'form-split');
   const titleField = textField('Title', game.title);
-  splitOne.append(titleField.row);
+  body.append(titleField.row);
+
   const consoleField = el('div', 'form-row');
   consoleField.append(el('label', '', 'Console'));
   const consoleSelect = el('select');
@@ -1858,39 +1870,31 @@ function openMetadataEditor(game) {
     consoleSelect.append(option);
   }
   consoleField.append(consoleSelect);
-  splitOne.append(consoleField);
-  body.append(splitOne);
 
-  const splitTwo = el('div', 'form-split');
   const dateField = textField('Release date', game.releaseDate, '1996-08-01 or 1996');
   const regionField = textField('Region', game.region, 'USA, Europe, Japan…');
-  splitTwo.append(dateField.row, regionField.row);
-  body.append(splitTwo);
+  const splitOne = el('div', 'form-split three');
+  splitOne.append(consoleField, dateField.row, regionField.row);
+  body.append(splitOne);
 
-  const splitThree = el('div', 'form-split');
   const developerField = textField('Developer', game.developer);
   const publisherField = textField('Publisher', game.publisher);
-  splitThree.append(developerField.row, publisherField.row);
-  body.append(splitThree);
+  const splitTwo = el('div', 'form-split');
+  splitTwo.append(developerField.row, publisherField.row);
+  body.append(splitTwo);
 
-  const splitFour = el('div', 'form-split');
   const genreField = textField('Genre', game.genre);
   const playersField = textField('Players', game.players, '1, 2, 1-4…');
-  splitFour.append(genreField.row, playersField.row);
-  body.append(splitFour);
-
-  const splitFive = el('div', 'form-split');
   const ratingField = textField('Rating (0–10)', game.rating === null || game.rating === undefined ? '' : String(game.rating));
-  splitFive.append(ratingField.row);
-  const filler = el('div');
-  splitFive.append(filler);
-  body.append(splitFive);
+  const splitThree = el('div', 'form-split three');
+  splitThree.append(genreField.row, playersField.row, ratingField.row);
+  body.append(splitThree);
 
   const descriptionField = el('div', 'form-row');
   descriptionField.append(el('label', '', 'Description'));
   const description = el('textarea');
   description.value = game.description || '';
-  description.rows = 5;
+  description.rows = 4;
   description.placeholder = 'What is this game about?';
   descriptionField.append(description);
   body.append(descriptionField);
@@ -2407,9 +2411,10 @@ async function openManage() {
   body.append(pathRow);
   body.append(status);
 
-  body.append(el('div', 'divider'));
+  const bulkDivider = el('div', 'divider');
+  body.append(bulkDivider);
   const artTitle = el('div', 'section-title');
-  artTitle.append(document.createTextNode('Cover art'));
+  artTitle.append(document.createTextNode('Bulk tools'));
   body.append(artTitle);
   const artHelp = el('p', 'manage-help',
     'Fill in missing box art from libretro-thumbnails and suggest dates, companies, genre and descriptions from Wikidata and Wikipedia. Existing values are left alone, matches are shown for review, and everything is saved next to each ROM.');
@@ -2421,7 +2426,7 @@ async function openManage() {
     closeModal();
     fetchMissingCovers();
   });
-  const fillDetails = el('button', 'btn primary', 'Fill missing details');
+  const fillDetails = el('button', 'btn', 'Fill missing details');
   fillDetails.type = 'button';
   fillDetails.addEventListener('click', async () => {
     closeModal();
@@ -2467,7 +2472,10 @@ async function openManage() {
       toast(error.message, 'error');
     }
   });
-  foot.append(cancel, submit);
+  const formActions = el('div', 'form-actions');
+  formActions.append(submit);
+  body.insertBefore(formActions, bulkDivider);
+  foot.append(cancel);
   modal.append(foot);
 
   openModal(modal);
@@ -2487,7 +2495,7 @@ async function rescan() {
   toast('Rescanning libraries…');
   try {
     const result = await api('/api/scan', { method: 'POST' });
-    toast(`Scan complete — ${result.games.toLocaleString()} games indexed`, 'success');
+    toast(`Scan complete — ${result.games.toLocaleString(UI_LOCALE)} games indexed`, 'success');
     await refreshCounts();
     await loadGames(true);
   } catch (error) {

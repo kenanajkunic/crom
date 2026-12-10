@@ -183,16 +183,17 @@ fine; crom draws a platform-colored placeholder.
 
 ## Playing games in the browser
 
-crom serves the player at `/play/<game-id>`. Pressing Play in the library
-auto-starts with the newest save, compatible state, and saved core, so there is
-no second Play button. Opening `/play/<game-id>` directly, or using the
-**Setup save, state & core** link in the player sidebar, shows the lobby
-instead: cover and metadata, a Saves/States picker, core and firmware status, a
-multi-disc note, and a fullscreen-on-launch toggle.
+Clicking a game, or its Play button, opens a game overview at `/game/<game-id>`:
+cover, description and metadata, a Save/State picker, core and firmware status,
+a multi-disc note, favorite, and a fullscreen-on-launch toggle. The overview
+also lists existing saves and lets you upload save files.
 
-After launch, phones give the stage the full viewport and turn the saves/states
-sidebar into a slide-up sheet with a **Saves** button in the top bar; desktop
-keeps the two-column layout. EmulatorJS itself is a separate third-party
+The overview's Play button opens `/play/<game-id>`, which is the emulator and
+nothing else. EmulatorJS fills the viewport, and its quit button returns to the
+game overview. Opening `/play/<game-id>` directly starts the same way, using the
+newest save, compatible state, and saved core. Phones keep the full-viewport
+stage; on the overview, the saves panel becomes a slide-up sheet with a
+**Saves** button in the top bar. EmulatorJS itself is a separate third-party
 download and is not committed with crom. Install the stable assets into
 `web/emulatorjs/`:
 

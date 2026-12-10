@@ -6,8 +6,11 @@ const ART_CACHE_VERSION = '2';
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
-const match = window.location.pathname.match(/^\/play\/(\d+)\/?$/);
+const overview = window.location.pathname.startsWith('/game/');
+const match = window.location.pathname.match(/^\/(?:play|game)\/(\d+)\/?$/);
 let gameId = match ? Number(match[1]) : 0;
+document.body.classList.remove('overview-mode', 'emulator-mode');
+document.body.classList.add(overview ? 'overview-mode' : 'emulator-mode');
 
 const status = {
   game: null,
@@ -23,6 +26,8 @@ const status = {
   selectedSave: null,
   selectedState: null,
   fullscreenOnPlay: false,
+  exiting: false,
+  unloading: false,
   uploadFile: null,
   played: false,
   bios: null,
@@ -202,53 +207,7 @@ function fallbackCover() {
   return box;
 }
 
-function renderCorePicker() {
-  const picker = $('#core-picker');
-  const select = $('#core-select');
-  const info = status.coreInfo;
-  if (!info || !Array.isArray(info.options) || !info.options.length) {
-    picker.classList.add('hidden');
-    return;
-  }
-  select.replaceChildren();
-  const fallback = el('option', '', 'Default');
-  fallback.value = '';
-  select.append(fallback);
-  for (const core of info.options) {
-    const option = el('option', '', core);
-    option.value = core;
-    select.append(option);
-  }
-  select.value = info.core || '';
-  select.disabled = !status.config.writes;
-  select.title = status.config.writes
-    ? 'Choose a core; the player restarts'
-    : 'Writes are disabled for this client';
-  select.onchange = async () => {
-    const next = select.value;
-    if (next === (status.coreInfo.core || '')) return;
-    const label = next || 'the default core';
-    if (!confirm(`Restart with ${label}? Save states from another core may not load.`)) {
-      select.value = status.coreInfo.core || '';
-      return;
-    }
-    select.disabled = true;
-    try {
-      if (manager()) await syncNow().catch(() => {});
-      status.coreInfo = await api(
-        `/api/games/${gameId}/core?core=${encodeURIComponent(next)}`,
-        { method: 'POST' });
-      location.reload();
-    } catch (error) {
-      toast(error.message, 'error');
-      select.disabled = !status.config.writes;
-      select.value = status.coreInfo.core || '';
-    }
-  };
-  picker.classList.remove('hidden');
-}
-
-/* ---------- pre-game lobby ---------- */
+/* ---------- game overview ---------- */
 
 function renderLobbyCover() {
   const cover = $('#lobby-cover');
@@ -387,7 +346,27 @@ function renderLobby() {
   if (game.size) bits.push(formatSize(game.size));
   const played = formatDuration(game.playSeconds);
   if (played) bits.push(`${played} played`);
+  if (game.saveCount) bits.push(`${game.saveCount} save${game.saveCount === 1 ? '' : 's'}`);
   $('#lobby-meta').textContent = bits.join(' · ');
+
+  const tags = $('#lobby-tags');
+  tags.replaceChildren();
+  for (const tag of [game.genre, game.developer, game.publisher,
+    game.players ? `${game.players} players` : '']) {
+    if (tag) tags.append(el('span', 'lobby-tag', tag));
+  }
+  tags.classList.toggle('hidden', !tags.childElementCount);
+
+  const description = $('#lobby-description');
+  description.textContent = game.description || '';
+  description.classList.toggle('hidden', !game.description);
+
+  const favorite = $('#lobby-favorite');
+  favorite.classList.toggle('on', Boolean(game.favorite));
+  favorite.setAttribute('aria-pressed', game.favorite ? 'true' : 'false');
+  favorite.querySelector('.label').textContent =
+    game.favorite ? 'Favorited' : 'Favorite';
+
   renderLobbyCover();
   renderLobbyBios();
   renderLobbyChoice('save');
@@ -420,14 +399,84 @@ async function startGame() {
     return;
   }
   status.gameRunning = true;
+  document.body.classList.remove('overview-mode');
+  document.body.classList.add('emulator-mode');
   $('#play-lobby').classList.add('hidden');
   $('#play-stage').classList.remove('hidden');
-  $('#play-side').classList.remove('hidden');
-  document.body.classList.remove('lobby-mode');
   window.scrollTo({ top: 0 });
   await startEmulator();
   if (status.autosaveTimer) clearInterval(status.autosaveTimer);
   status.autosaveTimer = setInterval(autosave, 60000);
+}
+
+function beginPlay() {
+  if (!status.game) return;
+  const params = new URLSearchParams({ from: 'overview' });
+  params.set('save', status.selectedSave ? status.selectedSave.filename : '');
+  params.set('state', status.selectedState ? status.selectedState.filename : '');
+  params.set('fullscreen', status.fullscreenOnPlay ? '1' : '0');
+  const query = params.toString();
+  window.location.assign(`/play/${gameId}${query ? `?${query}` : ''}`);
+}
+
+function applySetupParams() {
+  const params = new URLSearchParams(window.location.search);
+  const saveName = params.get('save');
+  const stateName = params.get('state');
+  if (params.has('save')) {
+    status.selectedSave = saveName
+      ? status.saves.find((save) =>
+        save.kind === 'save' && save.filename === saveName) || null
+      : null;
+  }
+  if (params.has('state')) {
+    status.selectedState = stateName
+      ? status.saves.find((save) =>
+        save.kind === 'state' && save.filename === stateName) || null
+      : null;
+  }
+  if (params.has('fullscreen'))
+    status.fullscreenOnPlay = params.get('fullscreen') === '1';
+}
+
+async function exitToOverview() {
+  if (status.exiting) return;
+  status.exiting = true;
+  flushPlayTime(true);
+  try { await autosave(true); } catch (_) { /* best effort */ }
+  const target = `/game/${gameId}`;
+  const fromOverview =
+    new URLSearchParams(window.location.search).get('from') === 'overview';
+  if (fromOverview) window.history.back();
+  else window.location.replace(target);
+}
+
+function installExitHook() {
+  const emulator = window.EJS_emulator;
+  if (!emulator || typeof emulator.on !== 'function') return;
+  emulator.on('exit', () => {
+    if (status.unloading || status.exiting) return;
+    exitToOverview();
+  });
+}
+
+async function toggleLobbyFavorite() {
+  const game = status.game;
+  if (!game) return;
+  if (!status.config.writes) {
+    toast('Writes are disabled for this client', 'error');
+    return;
+  }
+  const next = !game.favorite;
+  try {
+    await api(`/api/games/${gameId}/user?favorite=${next ? 1 : 0}`,
+      { method: 'POST' });
+    game.favorite = next;
+    renderLobby();
+    toast(next ? 'Added to favorites' : 'Removed from favorites', 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
 }
 
 function renderSaves() {
@@ -610,6 +659,7 @@ async function startEmulator() {
       return;
     }
     hideMessage();
+    installExitHook();
     $('#sync-now').disabled = !status.config.writes;
     setStatus('Emulator ready');
     markPlayed();
@@ -969,19 +1019,14 @@ function bindEvents() {
     if (event.target.checked) toast('Autosave enabled');
     else toast('Autosave disabled');
   });
-  $('#lobby-play').addEventListener('click', startGame);
+  $('#lobby-play').addEventListener('click', beginPlay);
+  $('#lobby-favorite').addEventListener('click', toggleLobbyFavorite);
   $('#lobby-fullscreen').addEventListener('change', (event) => {
     status.fullscreenOnPlay = event.target.checked;
     try {
       localStorage.setItem('crom.play.fullscreen',
         status.fullscreenOnPlay ? '1' : '0');
     } catch (_) { /* storage can be disabled */ }
-  });
-  $('#setup-link').addEventListener('click', async (event) => {
-    if (!manager()) return;
-    event.preventDefault();
-    try { await syncNow(); } catch (_) { /* keep navigating */ }
-    window.location.href = $('#setup-link').href;
   });
   $('#saves-toggle').addEventListener('click', () =>
     setSavesSheet(!$('#play-side').classList.contains('open')));
@@ -1002,6 +1047,12 @@ function bindEvents() {
     } else if (status.playActive && !status.playStarted) {
       status.playStarted = Date.now();
     }
+  });
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted && overview) window.location.reload();
+  });
+  window.addEventListener('beforeunload', () => {
+    status.unloading = true;
   });
   window.addEventListener('pagehide', () => {
     flushPlayTime(true);
@@ -1064,13 +1115,15 @@ async function init() {
     }
     status.selectedSave = latest('save');
     status.selectedState = latest('state');
-    renderHeader();
-    renderCorePicker();
+    applySetupParams();
     renderSaves();
-    renderLobby();
-    $('#setup-link').href = `/play/${gameId}`;
-    if (new URLSearchParams(window.location.search).get('autostart') === '1')
+    if (overview) {
+      renderHeader();
+      renderLobby();
+      $('#play-side').classList.remove('hidden');
+    } else {
       startGame();
+    }
   } catch (error) {
     showMessage('error', error.message);
   }

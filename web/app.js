@@ -1331,13 +1331,13 @@ function gameCard(game) {
       toggleSelection(game.id);
       return;
     }
-    openDetail(game.id);
+    playGame(game);
   });
   card.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       if (state.selectMode) toggleSelection(game.id);
-      else openDetail(game.id);
+      else playGame(game);
     }
   });
   return card;
@@ -1691,13 +1691,13 @@ function renderList() {
 
     row.addEventListener('click', () => {
       if (state.selectMode) toggleSelection(game.id);
-      else openDetail(game.id);
+      else playGame(game);
     });
     row.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
         if (state.selectMode) toggleSelection(game.id);
-        else openDetail(game.id);
+        else playGame(game);
       }
     });
     list.append(row);
@@ -2218,7 +2218,7 @@ function rememberLibrary() {
       page: state.page,
       filters: state.filters,
       scroll: window.scrollY,
-      detail: state.detail ? state.detail.id : null,
+      detail: null,
     }));
   } catch (_) { /* storage can be disabled */ }
 }
@@ -2248,12 +2248,8 @@ function restoreLibrary() {
 }
 
 function playGame(game) {
-  if (!game.core) {
-    toast('No emulator core is available for this platform', 'error');
-    return;
-  }
   rememberLibrary();
-  window.location.assign(`/play/${game.id}?autostart=1`);
+  window.location.assign(`/game/${game.id}`);
 }
 
 /* ---------- upload modal ---------- */

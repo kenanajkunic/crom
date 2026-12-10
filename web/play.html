@@ -9,11 +9,15 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/play.css">
 </head>
-<body class="play-page lobby-mode">
+<body class="play-page">
+  <script>
+    document.body.classList.add(
+      location.pathname.startsWith('/game/') ? 'overview-mode' : 'emulator-mode');
+  </script>
   <header class="play-bar">
     <a class="play-back" href="/" title="Back to library">
       <span aria-hidden="true">←</span>
-      <span class="play-back-text">Library</span>
+      <span class="play-back-text">Back</span>
     </a>
     <div class="play-heading">
       <h1 id="game-title">Loading…</h1>
@@ -43,7 +47,9 @@
         <div class="lobby-body">
           <p class="eyebrow" id="lobby-platform">Platform</p>
           <h2 id="lobby-title">Game</h2>
+          <p class="lobby-tags" id="lobby-tags"></p>
           <p id="lobby-meta"></p>
+          <p class="lobby-description" id="lobby-description"></p>
           <p class="bios-note hidden" id="lobby-bios"></p>
 
           <div class="lobby-choice hidden" id="lobby-save-wrap">
@@ -69,7 +75,13 @@
             <input type="checkbox" id="lobby-fullscreen">
             <span>Fullscreen</span>
           </label>
-          <button class="btn primary lobby-play" id="lobby-play" type="button" disabled>Loading…</button>
+          <div class="lobby-primary">
+            <button class="btn lobby-favorite" id="lobby-favorite" type="button">
+              <span aria-hidden="true">★</span>
+              <span class="label">Favorite</span>
+            </button>
+            <button class="btn primary lobby-play" id="lobby-play" type="button" disabled>Loading…</button>
+          </div>
         </div>
       </div>
     </section>
@@ -103,11 +115,6 @@
           <p class="eyebrow" id="side-platform">Platform</p>
           <h2 id="side-title">Game</h2>
           <p id="side-meta"></p>
-          <a class="btn tiny ghost core-setup" id="setup-link" href="#">Setup save, state &amp; core</a>
-          <label class="core-picker hidden" id="core-picker">
-            <span>Core</span>
-            <select id="core-select" aria-label="Emulator core"></select>
-          </label>
           <p class="bios-note hidden" id="bios-note"></p>
         </div>
       </div>

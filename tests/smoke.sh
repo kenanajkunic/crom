@@ -732,6 +732,10 @@ check_status "index served" 200 \
     "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/")"
 check_status "play page served" 200 \
     "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/play/1")"
+check_status "game overview served" 200 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/game/1")"
+check_contains "overview uses player shell" "$(curl -sS "$BASE/game/1")" \
+    'id="play-lobby"'
 check_status "play script served" 200 \
     "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/play.js")"
 check_status "platform icon served" 200 \

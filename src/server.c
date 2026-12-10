@@ -935,7 +935,8 @@ static int safe_static_path(const char *url, char *relative, size_t capacity,
         *no_cache = 1;
         return 0;
     }
-    if (strncmp(url, "/play/", 6) == 0) {
+    if (strncmp(url, "/play/", 6) == 0 ||
+        strncmp(url, "/game/", 6) == 0) {
         snprintf(relative, capacity, "play.html");
         *no_cache = 1;
         return 0;

@@ -179,6 +179,10 @@
   -webkit-box-orient: vertical;
 }
 .side-summary-text p { margin: 5px 0 0; color: var(--dim); font-size: 11px; }
+.core-setup {
+  align-self: flex-start;
+  margin-top: 8px;
+}
 .core-picker {
   display: flex;
   align-items: center;

@@ -183,11 +183,12 @@ fine; crom draws a platform-colored placeholder.
 
 ## Playing games in the browser
 
-crom serves the player at `/play/<game-id>`. Opening a game shows a pre-game
-lobby first: cover and metadata, a Saves/States picker (including “start with
-empty save RAM” or “start without a state”), core and firmware status, a
-multi-disc note, a fullscreen-on-launch toggle, and the Play button. Nothing is
-emulated until Play is pressed, so you can choose what to resume.
+crom serves the player at `/play/<game-id>`. Pressing Play in the library
+auto-starts with the newest save, compatible state, and saved core, so there is
+no second Play button. Opening `/play/<game-id>` directly, or using the
+**Setup save, state & core** link in the player sidebar, shows the lobby
+instead: cover and metadata, a Saves/States picker, core and firmware status, a
+multi-disc note, and a fullscreen-on-launch toggle.
 
 After launch, phones give the stage the full viewport and turn the saves/states
 sidebar into a slide-up sheet with a **Saves** button in the top bar; desktop

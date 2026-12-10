@@ -977,6 +977,12 @@ function bindEvents() {
         status.fullscreenOnPlay ? '1' : '0');
     } catch (_) { /* storage can be disabled */ }
   });
+  $('#setup-link').addEventListener('click', async (event) => {
+    if (!manager()) return;
+    event.preventDefault();
+    try { await syncNow(); } catch (_) { /* keep navigating */ }
+    window.location.href = $('#setup-link').href;
+  });
   $('#saves-toggle').addEventListener('click', () =>
     setSavesSheet(!$('#play-side').classList.contains('open')));
   $('#saves-close').addEventListener('click', () => setSavesSheet(false));
@@ -1062,6 +1068,9 @@ async function init() {
     renderCorePicker();
     renderSaves();
     renderLobby();
+    $('#setup-link').href = `/play/${gameId}`;
+    if (new URLSearchParams(window.location.search).get('autostart') === '1')
+      startGame();
   } catch (error) {
     showMessage('error', error.message);
   }

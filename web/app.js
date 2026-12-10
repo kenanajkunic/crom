@@ -2253,7 +2253,7 @@ function playGame(game) {
     return;
   }
   rememberLibrary();
-  window.location.assign(`/play/${game.id}`);
+  window.location.assign(`/play/${game.id}?autostart=1`);
 }
 
 /* ---------- upload modal ---------- */

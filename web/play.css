@@ -150,15 +150,18 @@
 .game-summary { display: flex; gap: 13px; align-items: center; }
 .side-cover {
   position: relative;
-  width: 62px;
-  flex: 0 0 62px;
-  aspect-ratio: 3 / 4;
+  height: 82px;
+  width: max-content;
+  min-width: 48px;
+  flex: 0 0 auto;
   border-radius: 3px;
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.1);
   background: #141517;
 }
-.side-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.side-cover img {
+  height: 100%; width: auto; object-fit: contain; display: block;
+}
 .side-cover .placeholder { position: relative; }
 .side-summary-text { min-width: 0; }
 .side-summary-text .eyebrow { margin: 0 0 4px; }

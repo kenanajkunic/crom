@@ -135,6 +135,10 @@ Supported artwork kinds are `box`, `screenshot`, `marquee` and `fanart`, plus
 `video` files (`.mp4`, `.webm` and so on). If a game has no metadata, the
 cleaned-up filename is used as the title.
 
+Cover art keeps its native aspect ratio. The grid uses a fixed cover height and
+each card takes the width its artwork needs, so square Game Boy boxes, jewel
+cases and tall PSP cases are never cropped to a common shape.
+
 ### Editing and fetching metadata
 
 The detail drawer has an **Edit metadata** action. It covers the title, console,

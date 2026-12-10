@@ -1086,10 +1086,12 @@ function artElement(game) {
     img.src = artUrl(game, 'box');
     img.addEventListener('error', () => {
       img.remove();
+      art.classList.add('empty');
       art.prepend(placeholder(game));
     }, { once: true });
     art.append(img);
   } else {
+    art.classList.add('empty');
     art.append(placeholder(game));
   }
   const favorite = el('button', `fav-btn${game.favorite ? ' on' : ''}`);
@@ -1233,8 +1235,14 @@ function renderList() {
       img.loading = 'lazy';
       img.alt = '';
       img.src = artUrl(game, 'box');
+      img.addEventListener('error', () => {
+        img.remove();
+        cover.classList.add('empty');
+        cover.append(el('span', 'row-cover-mark', shortPlatform(game.platform)));
+      }, { once: true });
       cover.append(img);
     } else {
+      cover.classList.add('empty');
       cover.append(el('span', 'row-cover-mark', shortPlatform(game.platform)));
     }
     row.append(cover);
@@ -1505,10 +1513,12 @@ function renderDrawer(game) {
     image.alt = '';
     image.addEventListener('error', () => {
       image.remove();
+      cover.classList.add('empty');
       cover.append(placeholder(game));
     }, { once: true });
     cover.append(image);
   } else {
+    cover.classList.add('empty');
     cover.append(placeholder(game));
   }
   content.append(cover);

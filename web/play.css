@@ -646,3 +646,12 @@ body.lobby-mode #sync-now { display: none !important; }
   .play-side .side-card { margin-bottom: 10px; }
   body.sheet-open { overflow: hidden; }
 }
+
+/* ---------- minimal theme ---------- */
+
+.play-bar { background: var(--bg); backdrop-filter: none; }
+.lobby-card,
+.side-card { border-color: var(--line); border-radius: 3px; background: var(--panel); }
+.lobby-cover { border-color: var(--line); border-radius: 2px; }
+.side-cover { border-color: var(--line); border-radius: 2px; }
+.play-back { border-radius: 2px; }

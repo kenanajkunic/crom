@@ -1230,23 +1230,16 @@ function placeholder(game) {
 function artElement(game) {
   const art = el('div', 'art');
   if (game.art && game.art.box) {
-    const src = artUrl(game, 'box');
-    const glow = el('img', 'art-glow');
-    glow.loading = 'lazy';
-    glow.alt = '';
-    glow.setAttribute('aria-hidden', 'true');
-    glow.src = src;
     const img = el('img');
     img.loading = 'lazy';
     img.alt = '';
-    img.src = src;
+    img.src = artUrl(game, 'box');
     img.addEventListener('error', () => {
       img.remove();
-      glow.remove();
       art.classList.add('empty');
       art.prepend(placeholder(game));
     }, { once: true });
-    art.append(glow, img);
+    art.append(img);
   } else {
     art.classList.add('empty');
     art.append(placeholder(game));

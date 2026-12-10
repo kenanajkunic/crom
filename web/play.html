@@ -42,48 +42,96 @@
 
   <main class="play-layout">
     <section class="play-lobby" id="play-lobby">
-      <div class="lobby-card">
-        <div class="lobby-cover" id="lobby-cover"></div>
-        <div class="lobby-body">
-          <p class="eyebrow" id="lobby-platform">Platform</p>
-          <h2 id="lobby-title">Game</h2>
-          <p class="lobby-tags" id="lobby-tags"></p>
-          <p id="lobby-meta"></p>
-          <p class="lobby-description" id="lobby-description"></p>
-          <p class="bios-note hidden" id="lobby-bios"></p>
-
-          <div class="lobby-choice hidden" id="lobby-save-wrap">
-            <label for="lobby-save">Save</label>
-            <select id="lobby-save"></select>
-          </div>
-          <div class="lobby-choice hidden" id="lobby-state-wrap">
-            <label for="lobby-state">State</label>
-            <select id="lobby-state"></select>
-          </div>
-
-          <details class="lobby-advanced hidden" id="lobby-advanced">
-            <summary>Options</summary>
-            <div class="lobby-choice" id="lobby-core-wrap">
-              <label for="lobby-core">Core</label>
-              <select id="lobby-core"></select>
+      <article class="overview">
+        <header class="overview-hero">
+          <div class="lobby-cover" id="lobby-cover"></div>
+          <div class="overview-head">
+            <p class="eyebrow" id="lobby-platform">Platform</p>
+            <h2 id="lobby-title">Game</h2>
+            <p class="lobby-meta" id="lobby-meta"></p>
+            <p class="lobby-tags" id="lobby-tags"></p>
+            <p class="bios-note hidden" id="lobby-bios"></p>
+            <div class="lobby-actions">
+              <button class="btn primary lobby-play" id="lobby-play" type="button" disabled>Loading…</button>
+              <button class="btn lobby-favorite" id="lobby-favorite" type="button">
+                <span aria-hidden="true">★</span>
+                <span class="label">Favorite</span>
+              </button>
+              <a class="btn lobby-download" id="lobby-download" href="#" download>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m0 0 5-5m-5 5-5-5M4 20h16"/></svg>
+                <span>Download</span>
+              </a>
             </div>
-            <p class="lobby-note hidden" id="lobby-disc-note"></p>
-          </details>
-        </div>
-        <div class="lobby-actions">
-          <label class="lobby-fullscreen">
-            <input type="checkbox" id="lobby-fullscreen">
-            <span>Fullscreen</span>
-          </label>
-          <div class="lobby-primary">
-            <button class="btn lobby-favorite" id="lobby-favorite" type="button">
-              <span aria-hidden="true">★</span>
-              <span class="label">Favorite</span>
-            </button>
-            <button class="btn primary lobby-play" id="lobby-play" type="button" disabled>Loading…</button>
           </div>
+        </header>
+
+        <div class="overview-tabs" role="tablist" aria-label="Game information">
+          <button class="overview-tab is-active" id="tab-about" type="button" role="tab"
+                  aria-selected="true" aria-controls="panel-about" data-tab="about">Overview</button>
+          <button class="overview-tab" id="tab-details" type="button" role="tab"
+                  aria-selected="false" aria-controls="panel-details" data-tab="details">Details</button>
+          <button class="overview-tab" id="tab-saves" type="button" role="tab"
+                  aria-selected="false" aria-controls="panel-saves" data-tab="saves">
+            Saves <span class="tab-count" id="tab-save-count">0</span>
+          </button>
+          <button class="overview-tab" id="tab-notes" type="button" role="tab"
+                  aria-selected="false" aria-controls="panel-notes" data-tab="notes">Notes</button>
         </div>
-      </div>
+
+        <div class="overview-panels">
+          <section class="overview-panel" id="panel-about" role="tabpanel"
+                   aria-labelledby="tab-about" data-panel="about">
+            <p class="lobby-description" id="lobby-description"></p>
+            <div class="overview-setup">
+              <div class="lobby-choice hidden" id="lobby-save-wrap">
+                <label for="lobby-save">Save</label>
+                <select id="lobby-save"></select>
+              </div>
+              <div class="lobby-choice hidden" id="lobby-state-wrap">
+                <label for="lobby-state">State</label>
+                <select id="lobby-state"></select>
+              </div>
+              <label class="lobby-fullscreen overview-fullscreen">
+                <input type="checkbox" id="lobby-fullscreen">
+                <span>Start in fullscreen</span>
+              </label>
+              <details class="lobby-advanced hidden" id="lobby-advanced">
+                <summary>Options</summary>
+                <div class="lobby-choice" id="lobby-core-wrap">
+                  <label for="lobby-core">Core</label>
+                  <select id="lobby-core"></select>
+                </div>
+                <p class="lobby-note hidden" id="lobby-disc-note"></p>
+              </details>
+            </div>
+          </section>
+
+          <section class="overview-panel hidden" id="panel-details" role="tabpanel"
+                   aria-labelledby="tab-details" data-panel="details">
+            <dl class="overview-detail-grid" id="overview-details"></dl>
+          </section>
+
+          <section class="overview-panel hidden" id="panel-saves" role="tabpanel"
+                   aria-labelledby="tab-saves" data-panel="saves">
+            <div class="overview-saves" id="overview-saves"></div>
+          </section>
+
+          <section class="overview-panel hidden" id="panel-notes" role="tabpanel"
+                   aria-labelledby="tab-notes" data-panel="notes">
+            <div class="overview-rating">
+              <span class="overview-label">Your rating</span>
+              <div class="stars" id="overview-stars"></div>
+              <span class="overview-rating-note" id="overview-rating-note">Not rated</span>
+            </div>
+            <textarea class="overview-notes" id="overview-notes"
+                      placeholder="Notes, cheats, controller mappings…"></textarea>
+            <div class="overview-notes-foot">
+              <span class="overview-notes-state" id="overview-notes-state">Saved locally</span>
+              <button class="btn primary" id="overview-notes-save" type="button">Save notes</button>
+            </div>
+          </section>
+        </div>
+      </article>
     </section>
 
     <section class="stage hidden" id="play-stage">

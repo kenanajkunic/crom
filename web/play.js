@@ -145,6 +145,8 @@ function renderHeader() {
   if (game.genre) bits.push(game.genre);
   $('#game-sub').textContent = bits.join(' · ');
   $('#download-rom').href = `/api/games/${game.id}/rom`;
+  const lobbyDownload = $('#lobby-download');
+  if (lobbyDownload) lobbyDownload.href = `/api/games/${game.id}/rom`;
 
   $('#side-platform').textContent = game.platformName || game.platform || 'ROM';
   $('#side-title').textContent = game.title;
@@ -388,6 +390,137 @@ function renderLobby() {
   $('#sync-now').disabled = true;
 }
 
+/* ---------- overview tabs ---------- */
+
+function renderOverviewTab(name) {
+  const tabs = $$('.overview-tab');
+  if (!tabs.length) return;
+  const target = tabs.some((tab) => tab.dataset.tab === name) ? name : 'about';
+  for (const tab of tabs) {
+    const active = tab.dataset.tab === target;
+    tab.classList.toggle('is-active', active);
+    tab.setAttribute('aria-selected', active ? 'true' : 'false');
+    tab.tabIndex = active ? 0 : -1;
+  }
+  for (const panel of $$('.overview-panel'))
+    panel.classList.toggle('hidden', panel.dataset.panel !== target);
+  if (window.history && history.replaceState) {
+    const suffix = target === 'about' ? '' : `#${target}`;
+    history.replaceState(null, '', `${location.pathname}${location.search}${suffix}`);
+  }
+}
+
+function bindOverviewTabs() {
+  const tabs = $$('.overview-tab');
+  if (!tabs.length) return;
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => renderOverviewTab(tab.dataset.tab));
+    tab.addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      const index = tabs.indexOf(tab);
+      const step = event.key === 'ArrowRight' ? 1 : -1;
+      const next = tabs[(index + step + tabs.length) % tabs.length];
+      next.focus();
+      renderOverviewTab(next.dataset.tab);
+    });
+  }
+  renderOverviewTab(location.hash.replace('#', '') || 'about');
+}
+
+function detailRow(label, value) {
+  if (value === null || value === undefined || value === '') return null;
+  const row = el('div', 'overview-detail-row');
+  row.append(el('dt', '', label), el('dd', '', String(value)));
+  return row;
+}
+
+function renderOverviewDetails() {
+  const grid = $('#overview-details');
+  const game = status.game;
+  if (!grid || !game) return;
+  const rows = [
+    detailRow('Platform', game.platformName || game.platform),
+    detailRow('Developer', game.developer),
+    detailRow('Publisher', game.publisher),
+    detailRow('Genre', game.genre),
+    detailRow('Players', game.players),
+    detailRow('Released', game.releaseDate || (game.year ? String(game.year) : '')),
+    detailRow('Region', game.region),
+    detailRow('Rating',
+      game.rating != null ? `${Number(game.rating).toFixed(1)} / 10` : ''),
+    detailRow('Core', status.core || game.core),
+    detailRow('File', game.filename),
+    detailRow('Size', formatSize(game.size)),
+    detailRow('Time played', formatDuration(game.playSeconds)),
+    detailRow('Last played', game.lastPlayed ? formatDate(game.lastPlayed) : ''),
+    detailRow('Play count', game.playCount ? String(game.playCount) : ''),
+    detailRow('Saves', game.saveCount
+      ? `${game.saveCount} file${game.saveCount === 1 ? '' : 's'}` : ''),
+  ].filter(Boolean);
+  grid.replaceChildren();
+  if (!rows.length) {
+    grid.append(el('div', 'overview-empty', 'No details available for this game.'));
+    return;
+  }
+  grid.append(...rows);
+}
+
+function renderOverviewNotes() {
+  const game = status.game;
+  const stars = $('#overview-stars');
+  const note = $('#overview-rating-note');
+  if (!game || !stars) return;
+
+  function paint() {
+    stars.replaceChildren();
+    for (let value = 1; value <= 5; value++) {
+      const star = el('button', `star${game.userRating >= value ? ' on' : ''}`, '★');
+      star.type = 'button';
+      star.title = `${value} star${value === 1 ? '' : 's'}`;
+      star.disabled = !status.config.writes;
+      star.addEventListener('click', async () => {
+        const next = game.userRating === value ? 0 : value;
+        try {
+          await api(`/api/games/${gameId}/user?rating=${next}`, { method: 'POST' });
+          game.userRating = next || null;
+          paint();
+          toast(next ? `Rated ${next} / 5` : 'Rating cleared', 'success');
+        } catch (error) {
+          toast(error.message, 'error');
+        }
+      });
+      stars.append(star);
+    }
+    note.textContent = game.userRating ? `${game.userRating} / 5` : 'Not rated';
+  }
+  paint();
+
+  const box = $('#overview-notes');
+  if (!box) return;
+  box.value = game.notes || '';
+  box.disabled = !status.config.writes;
+  box.addEventListener('input', () => {
+    $('#overview-notes-state').textContent = 'Unsaved changes';
+  });
+  const save = $('#overview-notes-save');
+  save.disabled = !status.config.writes;
+  save.addEventListener('click', async () => {
+    save.disabled = true;
+    try {
+      await api(`/api/games/${gameId}/user?notes=${encodeURIComponent(box.value)}`,
+        { method: 'POST' });
+      game.notes = box.value;
+      $('#overview-notes-state').textContent = 'Saved just now';
+      toast('Notes saved', 'success');
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      save.disabled = !status.config.writes;
+    }
+  });
+}
+
 async function startGame() {
   if (status.gameRunning || !status.game) return;
   if (!status.config.emulatorjs) {
@@ -488,6 +621,8 @@ function renderSaves() {
     return (b.updatedAt || 0) - (a.updatedAt || 0);
   });
   $('#save-count').textContent = `${saves.length} file${saves.length === 1 ? '' : 's'}`;
+  const tabCount = $('#tab-save-count');
+  if (tabCount) tabCount.textContent = String(saves.length);
   if (!saves.length) {
     list.append(el('p', 'side-note', 'No saves yet. Saves and states you create in the player are mirrored here.'));
     return;
@@ -1118,9 +1253,15 @@ async function init() {
     applySetupParams();
     renderSaves();
     if (overview) {
+      bindOverviewTabs();
       renderHeader();
       renderLobby();
-      $('#play-side').classList.remove('hidden');
+      renderOverviewDetails();
+      renderOverviewNotes();
+      const savesPanel = $('#overview-saves');
+      const side = $('#play-side');
+      if (savesPanel && side) savesPanel.append(side);
+      if (side) side.classList.remove('hidden');
     } else {
       startGame();
     }

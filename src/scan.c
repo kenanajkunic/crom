@@ -42,6 +42,21 @@ typedef struct {
     size_t count;
 } gamelist_table;
 
+/* A directory listing kept as a name set. Artwork lookup used to probe every
+   candidate suffix and extension with stat(), which cost a few hundred
+   syscalls per game. Listing each directory once and answering from memory
+   removes almost all of that. */
+#define DIR_CACHE_SLOTS 16
+#define DIR_CACHE_LIMIT 32768
+
+typedef struct {
+    char path[CROM_PATH_MAX];
+    char **names;
+    size_t capacity;
+    size_t count;
+    int valid;
+} dir_names;
+
 typedef struct {
     crom_db *database;
     long library_id;
@@ -52,6 +67,8 @@ typedef struct {
     game_t *collected;
     size_t collected_count;
     size_t collected_capacity;
+    dir_names dirs[DIR_CACHE_SLOTS];
+    size_t dir_next;
     long games;
     int failed;
     char error[512];
@@ -67,6 +84,23 @@ static void scanned_games_free(scan_context *context)
     context->collected = NULL;
     context->collected_count = 0;
     context->collected_capacity = 0;
+}
+
+static void dir_names_free(dir_names *cache)
+{
+    if (cache->names) {
+        for (size_t i = 0; i < cache->capacity; ++i)
+            free(cache->names[i]);
+        free(cache->names);
+    }
+    memset(cache, 0, sizeof(*cache));
+}
+
+static void dir_cache_flush(scan_context *context)
+{
+    for (size_t i = 0; i < DIR_CACHE_SLOTS; ++i)
+        dir_names_free(&context->dirs[i]);
+    context->dir_next = 0;
 }
 
 static uint64_t hash_text(const char *text)
@@ -268,34 +302,175 @@ static int file_is_regular(const char *path)
     return stat(path, &info) == 0 && S_ISREG(info.st_mode);
 }
 
+/* Load (or reuse) the cached listing for a directory. A directory that cannot
+   be opened or holds too many entries is still marked valid but empty, which
+   is safe: a name that is not in the listing cannot be a regular file. */
+static dir_names *dir_cache_for(scan_context *context, const char *absolute)
+{
+    for (size_t i = 0; i < DIR_CACHE_SLOTS; ++i)
+        if (context->dirs[i].valid &&
+            strcmp(context->dirs[i].path, absolute) == 0)
+            return &context->dirs[i];
+    dir_names *slot = &context->dirs[context->dir_next++ % DIR_CACHE_SLOTS];
+    dir_names_free(slot);
+    snprintf(slot->path, sizeof(slot->path), "%s", absolute);
+    slot->valid = 1;
+    DIR *directory = opendir(absolute);
+    if (!directory)
+        return slot;
+    char **names = NULL;
+    size_t used = 0;
+    size_t allocated = 0;
+    int overflow = 0;
+    struct dirent *entry;
+    while ((entry = readdir(directory)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 ||
+            strcmp(entry->d_name, "..") == 0)
+            continue;
+        if (used >= DIR_CACHE_LIMIT) {
+            overflow = 1;
+            break;
+        }
+        if (used == allocated) {
+            size_t grown = allocated ? allocated * 2 : 256;
+            char **bigger = realloc(names, grown * sizeof(*bigger));
+            if (!bigger) {
+                overflow = 1;
+                break;
+            }
+            names = bigger;
+            allocated = grown;
+        }
+        names[used] = strdup(entry->d_name);
+        if (!names[used]) {
+            overflow = 1;
+            break;
+        }
+        ++used;
+    }
+    closedir(directory);
+    if (used && !overflow) {
+        size_t capacity = 256;
+        while (capacity < used * 2)
+            capacity *= 2;
+        slot->names = calloc(capacity, sizeof(*slot->names));
+        if (!slot->names) {
+            overflow = 1;
+        } else {
+            slot->capacity = capacity;
+            for (size_t i = 0; i < used; ++i) {
+                size_t at = (size_t)hash_text(names[i]) & (capacity - 1);
+                while (slot->names[at] &&
+                       strcmp(slot->names[at], names[i]) != 0)
+                    at = (at + 1) & (capacity - 1);
+                if (slot->names[at]) {
+                    free(names[i]);
+                } else {
+                    slot->names[at] = names[i];
+                    names[i] = NULL; /* owned by the table from here on */
+                }
+            }
+            slot->count = used;
+        }
+    }
+    /* Anything not handed to the table is released here, including a partial
+       listing after running out of memory. */
+    for (size_t i = 0; i < used; ++i)
+        free(names[i]);
+    free(names);
+    return slot;
+}
+
+/* Does this exact name exist in the directory? Falls back to stat() when the
+   cache could not be built for an oversized directory. */
+static int dir_has_name(scan_context *context, const char *absolute_dir,
+                        const char *name)
+{
+    dir_names *cache = dir_cache_for(context, absolute_dir);
+    if (!cache->valid)
+        return 0;
+    if (!cache->capacity) {
+        /* Empty, unreadable, or intentionally uncached (too big). */
+        char probe[CROM_PATH_MAX];
+        int written = snprintf(probe, sizeof(probe), "%s/%s", absolute_dir,
+                               name);
+        if (written < 0 || (size_t)written >= sizeof(probe))
+            return 0;
+        return file_is_regular(probe);
+    }
+    size_t at = (size_t)hash_text(name) & (cache->capacity - 1);
+    while (cache->names[at]) {
+        if (strcmp(cache->names[at], name) == 0) {
+            /* A matching name may still be a directory or a dangling link. */
+            char probe[CROM_PATH_MAX];
+            int written = snprintf(probe, sizeof(probe), "%s/%s", absolute_dir,
+                                   name);
+            if (written < 0 || (size_t)written >= sizeof(probe))
+                return 0;
+            return file_is_regular(probe);
+        }
+        at = (at + 1) & (cache->capacity - 1);
+    }
+    return 0;
+}
+
 /* ---- artwork lookup -------------------------------------------------- */
 
 static const char *image_extensions[] = {
     ".png", ".jpg", ".jpeg", ".webp", ".PNG", ".JPG", ".JPEG", ".WEBP",
 };
 
+/* Build "<stem><suffix><extension>" without the cost of printf formatting;
+   this runs a couple of hundred times per game. */
+static int art_name(char *out, size_t capacity, const char *stem,
+                    const char *suffix, const char *extension)
+{
+    size_t stem_length = strlen(stem);
+    size_t suffix_length = strlen(suffix);
+    size_t extension_length = strlen(extension);
+    if (stem_length + suffix_length + extension_length + 1 > capacity)
+        return -1;
+    memcpy(out, stem, stem_length);
+    memcpy(out + stem_length, suffix, suffix_length);
+    memcpy(out + stem_length + suffix_length, extension, extension_length + 1);
+    return 0;
+}
+
 static int try_candidate(scan_context *context, const char *relative_base,
                          const char *stem, const char *suffix,
                          const char *extension, char *out, size_t capacity)
 {
-    char name[CROM_PATH_MAX];
-    int written = snprintf(name, sizeof(name), "%s%s%s", stem, suffix, extension);
-    if (written < 0 || (size_t)written >= sizeof(name))
+    char name[512];
+    if (art_name(name, sizeof(name), stem, suffix, extension) != 0)
         return -1;
-    char relative[CROM_PATH_MAX];
-    if (relative_base && *relative_base)
-        written = snprintf(relative, sizeof(relative), "%s/%s", relative_base, name);
-    else
-        written = snprintf(relative, sizeof(relative), "%s", name);
-    if (written < 0 || (size_t)written >= sizeof(relative))
+    size_t base_length = relative_base && *relative_base
+                             ? strlen(relative_base) : 0;
+    size_t name_length = strlen(name);
+    if (base_length + name_length + 2 > sizeof(name))
         return -1;
-    char absolute[CROM_PATH_MAX];
-    written = snprintf(absolute, sizeof(absolute), "%s/%s", context->root, relative);
-    if (written < 0 || (size_t)written >= sizeof(absolute))
+    char relative[512];
+    if (base_length) {
+        memcpy(relative, relative_base, base_length);
+        relative[base_length] = '/';
+        memcpy(relative + base_length + 1, name, name_length + 1);
+    } else {
+        memcpy(relative, name, name_length + 1);
+    }
+    size_t root_length = strlen(context->root);
+    size_t relative_length = strlen(relative);
+    if (root_length + relative_length + 2 > CROM_PATH_MAX)
         return -1;
-    if (!file_is_regular(absolute))
+    char directory[CROM_PATH_MAX];
+    memcpy(directory, context->root, root_length);
+    directory[root_length] = '/';
+    memcpy(directory + root_length + 1, relative, relative_length + 1);
+    char *slash = strrchr(directory, '/');
+    if (!slash)
         return -1;
-    written = snprintf(out, capacity, "%s", relative);
+    *slash = '\0';
+    if (!dir_has_name(context, directory, name))
+        return -1;
+    int written = snprintf(out, capacity, "%s", relative);
     return written >= 0 && (size_t)written < capacity ? 0 : -1;
 }
 
@@ -823,7 +998,7 @@ static int skip_directory(const char *name)
     return 0;
 }
 
-static int watcher_skip_directory(const char *name)
+int scan_skip_directory(const char *name)
 {
     static const char *skipped[] = {
         "bios", "saves", "states", "system", "node_modules", "__macosx",
@@ -876,7 +1051,7 @@ static void signature_directory(const char *absolute, uint64_t *hash,
             continue;
         }
         if (S_ISDIR(info.st_mode)) {
-            if (watcher_skip_directory(name)) {
+            if (scan_skip_directory(name)) {
                 free(entries[i]);
                 continue;
             }
@@ -1452,6 +1627,7 @@ int scan_library(crom_db *database, long library_id, const char *root,
                      context.error[0] ? context.error : "scan failed");
         scanned_games_free(&context);
         table_free(&context.entries);
+        dir_cache_flush(&context);
         return -1;
     }
 
@@ -1462,6 +1638,7 @@ int scan_library(crom_db *database, long library_id, const char *root,
                       &context.statement, error, error_size) != 0) {
         scanned_games_free(&context);
         table_free(&context.entries);
+        dir_cache_flush(&context);
         return -1;
     }
     for (size_t i = 0; i < context.collected_count; ++i) {
@@ -1474,6 +1651,7 @@ int scan_library(crom_db *database, long library_id, const char *root,
             db_abort_scan(database, context.statement);
             scanned_games_free(&context);
             table_free(&context.entries);
+            dir_cache_flush(&context);
             return -1;
         }
         ++context.games;
@@ -1482,9 +1660,11 @@ int scan_library(crom_db *database, long library_id, const char *root,
     if (db_end_scan(database, context.statement, library_id, context.scan_id,
                     error, error_size) != 0) {
         table_free(&context.entries);
+        dir_cache_flush(&context);
         return -1;
     }
     table_free(&context.entries);
+    dir_cache_flush(&context);
     if (games)
         *games = context.games;
     return 0;

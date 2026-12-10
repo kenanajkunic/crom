@@ -70,11 +70,12 @@ Command-line options:
 --help
 ```
 
-The watcher is on by default. It fingerprints library directories and files
-and triggers a rescan when something is added, removed or replaced, so copying
-a ROM into the library is enough. Set `CROM_WATCH_SECONDS` to change the
-interval, or to `0` to disable it. The file signature walk is cheap; a large
-library costs one `stat` per entry every interval.
+The watcher is on by default. It tracks library directory timestamps and
+triggers a rescan when something is added, removed or renamed, so copying a
+ROM into the library is enough. A steady tick costs one `stat` per directory
+rather than one per file; files are re-fingerprinted every 20 ticks so edits
+in place are picked up too. Set `CROM_WATCH_SECONDS` to change the interval,
+or to `0` to disable it.
 
 Equivalent environment variables:
 

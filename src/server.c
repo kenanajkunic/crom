@@ -891,14 +891,161 @@ static void prune_orphans(void);
 
 typedef struct {
     long id;
+    /* Cached directory tree. A library change is normally visible in a
+       directory mtime, so a tick only needs one lstat() per directory instead
+       of one per file. */
+    struct watched_dir *root;
     unsigned long long signature;
+    unsigned long deep_tick;
     int valid;
 } watch_entry;
 
+/* Re-walk every file this often even when no directory changed, to catch
+   in-place edits such as a patched ROM. */
+#define WATCH_DEEP_TICKS 20
+
 static watch_entry watch_entries[CROM_MAX_LIBRARIES];
 static unsigned watch_interval = 15;
+static unsigned long watch_tick;
 static pthread_t watch_thread;
 static int watch_thread_started;
+
+typedef struct watched_dir {
+    char *path;
+    time_t mtime;
+    long mtime_nsec;
+    struct watched_dir **children;
+    size_t child_count;
+} watched_dir;
+
+/* Directory timestamps need sub-second precision: a file dropped into a folder
+   in the same second it was created must still be seen. macOS under POSIX
+   mode exposes the nanoseconds as st_mtimensec, Linux as st_mtim.tv_nsec. */
+#if defined(__APPLE__)
+#define STAT_MTIME_NSEC(info) ((info).st_mtimensec)
+#else
+#define STAT_MTIME_NSEC(info) ((info).st_mtim.tv_nsec)
+#endif
+
+static void watched_dir_free(watched_dir *node)
+{
+    if (!node)
+        return;
+    for (size_t i = 0; i < node->child_count; ++i)
+        watched_dir_free(node->children[i]);
+    free(node->children);
+    free(node->path);
+    free(node);
+}
+
+/* POSIX hides the dirent type macros; the values are fixed across Linux,
+   macOS and the BSDs, and DT_UNKNOWN always means "ask lstat". */
+#ifndef DT_UNKNOWN
+#define DT_UNKNOWN 0
+#endif
+#ifndef DT_DIR
+#define DT_DIR 4
+#endif
+
+static void watched_dir_children(watched_dir *node)
+{
+    DIR *directory = opendir(node->path);
+    if (!directory)
+        return;
+    size_t allocated = 0;
+    struct dirent *entry;
+    while ((entry = readdir(directory)) != NULL) {
+        if (entry->d_name[0] == '.' || scan_skip_directory(entry->d_name))
+            continue;
+        if (entry->d_type != DT_DIR && entry->d_type != DT_UNKNOWN)
+            continue;
+        char path[CROM_PATH_MAX];
+        int written = snprintf(path, sizeof(path), "%s/%s", node->path,
+                               entry->d_name);
+        if (written < 0 || (size_t)written >= sizeof(path))
+            continue;
+        struct stat info;
+        if (lstat(path, &info) != 0 || !S_ISDIR(info.st_mode))
+            continue;
+        if (node->child_count == allocated) {
+            size_t grown = allocated ? allocated * 2 : 8;
+            watched_dir **bigger =
+                realloc(node->children, grown * sizeof(*bigger));
+            if (!bigger)
+                break;
+            node->children = bigger;
+            allocated = grown;
+        }
+        watched_dir *child = calloc(1, sizeof(*child));
+        if (!child)
+            break;
+        child->path = strdup(path);
+        if (!child->path) {
+            free(child);
+            break;
+        }
+        child->mtime = info.st_mtime;
+        child->mtime_nsec = STAT_MTIME_NSEC(info);
+        watched_dir_children(child);
+        node->children[node->child_count++] = child;
+    }
+    closedir(directory);
+}
+
+static watched_dir *watched_dir_load(const char *path)
+{
+    watched_dir *node = calloc(1, sizeof(*node));
+    if (!node)
+        return NULL;
+    node->path = strdup(path);
+    if (!node->path) {
+        free(node);
+        return NULL;
+    }
+    struct stat info;
+    if (lstat(path, &info) != 0 || !S_ISDIR(info.st_mode)) {
+        free(node->path);
+        free(node);
+        return NULL;
+    }
+    node->mtime = info.st_mtime;
+    node->mtime_nsec = STAT_MTIME_NSEC(info);
+    watched_dir_children(node);
+    return node;
+}
+
+/* Returns nonzero when a directory was added, removed or touched. */
+static int watched_dir_refresh(watched_dir *node)
+{
+    struct stat info;
+    if (lstat(node->path, &info) != 0 || !S_ISDIR(info.st_mode))
+        return 0;
+    int changed = 0;
+    if (info.st_mtime != node->mtime ||
+        STAT_MTIME_NSEC(info) != node->mtime_nsec) {
+        node->mtime = info.st_mtime;
+        node->mtime_nsec = STAT_MTIME_NSEC(info);
+        changed = 1;
+        for (size_t i = 0; i < node->child_count; ++i)
+            watched_dir_free(node->children[i]);
+        free(node->children);
+        node->children = NULL;
+        node->child_count = 0;
+        watched_dir_children(node);
+    }
+    for (size_t i = 0; i < node->child_count; ++i)
+        if (watched_dir_refresh(node->children[i]))
+            changed = 1;
+    return changed;
+}
+
+static unsigned long long deep_signature(const char *path)
+{
+    unsigned long long signature = 0;
+    if (scan_library_signature(path, &signature) != 0)
+        return 0;
+    return signature ? signature : 1;
+}
 
 static watch_entry *watch_entry_for(long id)
 {
@@ -936,48 +1083,64 @@ static void watch_snapshot(void)
     if (!snapshot && count)
         return;
     for (size_t i = 0; i < count; ++i) {
-        unsigned long long signature = 0;
-        if (scan_library_signature(snapshot[i].path, &signature) != 0)
-            continue;
         watch_entry *entry = watch_entry_for(snapshot[i].id);
-        if (entry) {
-            entry->id = snapshot[i].id;
-            entry->signature = signature;
-            entry->valid = 1;
-        }
+        if (!entry)
+            continue;
+        watched_dir_free(entry->root);
+        entry->root = watched_dir_load(snapshot[i].path);
+        entry->id = snapshot[i].id;
+        entry->signature = deep_signature(snapshot[i].path);
+        entry->deep_tick = watch_tick;
+        entry->valid = 1;
     }
     free(snapshot);
-    for (size_t i = 0; i < CROM_MAX_LIBRARIES; ++i)
+    for (size_t i = 0; i < CROM_MAX_LIBRARIES; ++i) {
         if (watch_entries[i].valid &&
-            !library_id_exists(watch_entries[i].id))
-            watch_entries[i].valid = 0;
+            !library_id_exists(watch_entries[i].id)) {
+            watched_dir_free(watch_entries[i].root);
+            memset(&watch_entries[i], 0, sizeof(watch_entries[i]));
+        }
+    }
 }
 
 static void *watch_libraries(void *unused)
 {
     (void)unused;
-    watch_snapshot();
     while (!stopping) {
         if (watch_sleep(watch_interval) != 0)
             break;
+        ++watch_tick;
         int changed = 0;
         size_t count = 0;
         library_t *snapshot = library_snapshot(&count);
         if (!snapshot && count)
             continue;
         for (size_t i = 0; i < count; ++i) {
-            unsigned long long signature = 0;
-            if (scan_library_signature(snapshot[i].path, &signature) != 0)
-                continue;
             watch_entry *entry = watch_entry_for(snapshot[i].id);
             if (!entry)
                 break;
-            if (!entry->valid) {
+            if (!entry->valid || !entry->root) {
+                watched_dir_free(entry->root);
+                entry->root = watched_dir_load(snapshot[i].path);
                 entry->id = snapshot[i].id;
-                entry->signature = signature;
+                entry->signature = deep_signature(snapshot[i].path);
+                entry->deep_tick = watch_tick;
                 entry->valid = 1;
-            } else if (entry->signature != signature) {
+                continue;
+            }
+            if (watched_dir_refresh(entry->root)) {
                 changed = 1;
+                continue;
+            }
+            /* Nothing was added or removed; still verify content changes
+               occasionally so an in-place edit is not missed forever. */
+            if (watch_tick - entry->deep_tick >= WATCH_DEEP_TICKS) {
+                entry->deep_tick = watch_tick;
+                unsigned long long signature = deep_signature(snapshot[i].path);
+                if (signature && signature != entry->signature) {
+                    entry->signature = signature;
+                    changed = 1;
+                }
             }
         }
         free(snapshot);
@@ -4323,6 +4486,13 @@ int main(int argc, char **argv)
         if (add_library(name, path, 1, 0, error, sizeof(error)) != 0)
             fprintf(stderr, "crom: cannot add library %s: %s\n", name, error);
     }
+
+    /* Snapshot the libraries before scanning and before the watcher thread
+       starts. The scan then covers everything that exists now, and any later
+       change is visible against this baseline, so a file created during
+       startup cannot fall between the scan and the watcher. */
+    if (watch && library_count)
+        watch_snapshot();
 
     if (scan_at_startup && library_count) {
         long total = 0;

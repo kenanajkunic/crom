@@ -8,8 +8,9 @@ play status, uploads and in-browser play through EmulatorJS.
 
 Everything runs on your machine. There is no account system and no telemetry.
 Metadata lives in `gamelist.xml` files next to your ROMs. Optional, click-only
-helpers can fetch cover art from libretro-thumbnails and details from Wikipedia
-and Wikidata, as described under [Metadata](#editing-and-fetching-metadata).
+helpers can fetch box art and screenshots from libretro-thumbnails and details
+from Wikipedia and Wikidata, as described under
+[Metadata](#editing-and-fetching-metadata).
 
 ## Requirements
 
@@ -143,7 +144,7 @@ cases and tall PSP cases are never cropped to a common shape.
 
 The detail drawer has an **Edit metadata** action. It covers the title, console,
 release date, region, developer, publisher, genre, players, rating and
-description, plus cover art upload. Every save is written to the ROM folder's
+description, plus box art and screenshot upload. Every save is written to the ROM folder's
 `gamelist.xml` and to the database, so edits survive rescans and stay readable
 by EmulationStation and other tools.
 
@@ -152,7 +153,8 @@ browser only when you click them:
 
 - **Fetch from libretro** looks the game up in the
   [libretro-thumbnails](https://github.com/libretro-thumbnails) project by
-  filename and downloads the matching box art.
+  filename and downloads the matching box art or screenshot. If a system has
+  no in-game snap, the title screen is used for the screenshot slot.
 - **Auto-fill details** queries
   [Wikidata](https://www.wikidata.org/) for release date, developer, publisher
   and genre, and [Wikipedia](https://en.wikipedia.org/) for a description. It
@@ -161,7 +163,8 @@ browser only when you click them:
 No account or API key is needed. If you never use these buttons, crom stays
 fully offline. The **Manage libraries** dialog has two bulk tools:
 
-- **Fetch missing covers** fills in box art for the whole collection.
+- **Fetch missing artwork** fills in box art and screenshots for the whole
+  collection.
 - **Fill missing details** looks every game up and shows a review list: one row
   per game with the proposed date, companies, genre, description, a confidence
   badge and a checkbox. High-confidence matches are ticked, medium and low

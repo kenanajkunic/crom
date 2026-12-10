@@ -259,6 +259,12 @@ const LIBRETRO_REPOS = {
   pokemini: 'Nintendo_-_Pokemon_Mini',
 };
 
+const LIBRETRO_ART_FOLDERS = {
+  box: 'Named_Boxarts',
+  screenshot: 'Named_Snaps',
+  title: 'Named_Titles',
+};
+
 const libretroTreeCache = new Map();
 
 function normalizedTitle(value) {
@@ -299,7 +305,35 @@ function titleRevision(value) {
   return match ? match[1].toLowerCase().replace(/\s+/g, ' ') : '';
 }
 
-function coverScore(query, candidate) {
+const BAD_QUALIFIERS = new Set([
+  'demo', 'kiosk', 'beta', 'proto', 'prototype', 'sample', 'preview', 'test',
+  'debug', 'review', 'press', 'promo', 'e3', 'taikenban', 'trial',
+]);
+
+function titleParentheticals(value) {
+  const groups = [];
+  const pattern = /\(([^)]*)\)/g;
+  let match;
+  while ((match = pattern.exec(String(value || '')))) {
+    const text = match[1].trim().toLowerCase().replace(/\s+/g, ' ');
+    if (text) groups.push(text);
+  }
+  return groups;
+}
+
+function qualifierPenalty(query, candidate) {
+  const known = new Set(titleParentheticals(query));
+  let penalty = 0;
+  for (const group of titleParentheticals(candidate)) {
+    if (known.has(group)) continue;
+    const parts = group.split(/[,/]/).map((part) => part.trim());
+    const bad = parts.some((part) => BAD_QUALIFIERS.has(part));
+    penalty += bad ? 350 : 15;
+  }
+  return penalty;
+}
+
+function artScore(query, candidate) {
   const left = normalizedTitle(query);
   const right = normalizedTitle(candidate);
   if (!left || !right) return -1;
@@ -330,16 +364,17 @@ function coverScore(query, candidate) {
   } else if (!titleRevision(candidate)) {
     score += 15;
   }
+  score -= qualifierPenalty(query, candidate);
   return score;
 }
 
-function bestCoverName(game, names) {
+function bestArtName(game, names) {
   const query = (game.filename || '').replace(/\.[^.]+$/, '') || game.title || '';
   let best = null;
   let bestScore = 500;
   for (const name of names) {
     const candidate = name.replace(/\.[^.]+$/, '');
-    const score = coverScore(query, candidate);
+    const score = artScore(query, candidate);
     if (score > bestScore) {
       bestScore = score;
       best = name;
@@ -658,16 +693,20 @@ async function fetchWikidataDetails(game, signal, titleOverride) {
 }
 
 /* The recursive tree call can fail or truncate for large systems (PlayStation,
-   DS). Fall back to walking the Named_Boxarts subtree in two small requests. */
-async function libretroCoverNames(repo) {
-  const cached = libretroTreeCache.get(repo);
+   DS). Fall back to walking the requested art folder in two small requests. */
+async function libretroArtNames(repo, kind) {
+  const folderName = LIBRETRO_ART_FOLDERS[kind];
+  if (!folderName) return [];
+  const cacheKey = `${repo}/${folderName}`;
+  const cached = libretroTreeCache.get(cacheKey);
   if (cached) return cached;
   const base = `https://api.github.com/repos/libretro-thumbnails/${repo}/git/trees`;
   const options = { headers: { Accept: 'application/vnd.github+json' } };
+  const prefix = `${folderName}/`;
   const collect = (tree) => (tree || [])
     .filter((entry) => entry.type === 'blob' &&
-      entry.path.startsWith('Named_Boxarts/'))
-    .map((entry) => entry.path.slice('Named_Boxarts/'.length));
+      entry.path.startsWith(prefix))
+    .map((entry) => entry.path.slice(prefix.length));
 
   let names = [];
   const response = await fetch(`${base}/master?recursive=1`, options);
@@ -682,25 +721,27 @@ async function libretroCoverNames(repo) {
     if (!rootResponse.ok) {
       throw new Error(rootResponse.status === 403
         ? 'GitHub rate limit reached. Try again later.'
-        : `Cover source failed (${rootResponse.status})`);
+        : `Artwork source failed (${rootResponse.status})`);
     }
     const root = await rootResponse.json();
     const folder = (root.tree || []).find((entry) =>
-      entry.type === 'tree' && entry.path === 'Named_Boxarts');
-    if (!folder) throw new Error('Cover source has no box art folder');
+      entry.type === 'tree' && entry.path === folderName);
+    if (!folder) {
+      libretroTreeCache.set(cacheKey, []);
+      return [];
+    }
     const subResponse = await fetch(`${base}/${folder.sha}`, options);
     if (!subResponse.ok) {
       throw new Error(subResponse.status === 403
         ? 'GitHub rate limit reached. Try again later.'
-        : `Cover source failed (${subResponse.status})`);
+        : `Artwork source failed (${subResponse.status})`);
     }
     const sub = await subResponse.json();
     names = (sub.tree || [])
       .filter((entry) => entry.type === 'blob')
       .map((entry) => entry.path);
   }
-  if (!names.length) throw new Error('Cover source is empty');
-  libretroTreeCache.set(repo, names);
+  libretroTreeCache.set(cacheKey, names);
   return names;
 }
 
@@ -708,35 +749,48 @@ function encodeCoverPath(path) {
   return String(path).split('/').map(encodeURIComponent).join('/');
 }
 
-async function fetchCoverArt(game) {
+async function fetchLibretroArt(game, kind = 'box') {
   const repo = LIBRETRO_REPOS[game.platform];
-  if (!repo) throw new Error('No cover-art source for this console yet');
-  const names = await libretroCoverNames(repo);
-  const match = bestCoverName(game, names);
-  if (!match) throw new Error('No matching cover art found');
+  if (!repo) throw new Error('No artwork source for this console yet');
+  let sourceKind = kind;
+  let names = await libretroArtNames(repo, kind);
+  let match = bestArtName(game, names);
+  if (!match && kind === 'screenshot') {
+    /* Some systems have no in-game snaps. A title screen is a useful fallback
+       and is stored in the same screenshot slot. */
+    names = await libretroArtNames(repo, 'title');
+    match = bestArtName(game, names);
+    sourceKind = 'title';
+  }
+  if (!match)
+    throw new Error(kind === 'screenshot'
+      ? 'No matching screenshot found'
+      : 'No matching cover art found');
+  const folder = LIBRETRO_ART_FOLDERS[sourceKind];
 
   /* libretro-thumbnails stores many disc variants as symlinks. GitHub's raw
      endpoint returns the link target as text; follow it a few times. */
   let name = match;
   for (let hop = 0; hop < 3; hop++) {
-    const url = `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeCoverPath(name)}`;
+    const url = `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/${folder}/${encodeCoverPath(name)}`;
     const response = await fetch(url);
     if (!response.ok)
-      throw new Error(`Cover download failed (${response.status})`);
+      throw new Error(`Artwork download failed (${response.status})`);
     const type = response.headers.get('content-type') || '';
     if (type.startsWith('image/')) {
       const blob = await response.blob();
-      if (!blob.size) throw new Error('Cover file is empty');
+      if (!blob.size) throw new Error('Artwork file is empty');
       const extension = (name.split('.').pop() || 'png').toLowerCase();
       return {
         blob,
         name,
         extension: extension === 'jpeg' ? 'jpg' : extension,
+        sourceKind,
       };
     }
     const target = (await response.text()).trim();
     if (!target || target.length > 512)
-      throw new Error('Cover art link is invalid');
+      throw new Error('Artwork link is invalid');
     const segments = name.split('/');
     segments.pop();
     for (const part of target.split('/')) {
@@ -745,9 +799,13 @@ async function fetchCoverArt(game) {
     }
     name = segments.join('/');
     if (!name || name.startsWith('..'))
-      throw new Error('Cover art link escapes the cover folder');
+      throw new Error('Artwork link escapes the artwork folder');
   }
-  throw new Error('Could not resolve cover art link');
+  throw new Error('Could not resolve artwork link');
+}
+
+function fetchCoverArt(game) {
+  return fetchLibretroArt(game, 'box');
 }
 
 function monogram(game) {
@@ -1490,8 +1548,9 @@ function renderDrawer(game) {
   drawer.replaceChildren();
 
   const hero = el('div', 'drawer-hero');
-  if (game.art && game.art.fanart) {
-    hero.style.backgroundImage = `url("${artUrl(game, 'fanart')}")`;
+  if (game.art && (game.art.fanart || game.art.screenshot)) {
+    const kind = game.art.fanart ? 'fanart' : 'screenshot';
+    hero.style.backgroundImage = `url("${artUrl(game, kind)}")`;
     hero.style.backgroundSize = 'cover';
     hero.style.backgroundPosition = 'center 32%';
   } else {
@@ -2080,6 +2139,10 @@ function openMetadataEditor(game) {
       URL.revokeObjectURL(objectUrl);
       objectUrl = null;
     }
+    if (shotObjectUrl) {
+      URL.revokeObjectURL(shotObjectUrl);
+      shotObjectUrl = null;
+    }
     closeModal();
   }
 
@@ -2153,6 +2216,97 @@ function openMetadataEditor(game) {
   coverControls.append(coverInput);
   coverRow.append(coverControls);
   body.append(coverRow);
+
+  /* screenshot */
+  const shotRow = el('div', 'cover-edit');
+  const shotPreview = el('div', 'cover-preview');
+  const shotImage = el('img');
+  shotImage.alt = '';
+  shotImage.style.display = 'none';
+  const shotEmpty = el('span', '', 'No screenshot');
+  shotPreview.append(shotImage, shotEmpty);
+  shotRow.append(shotPreview);
+
+  let pendingScreenshot = null;
+  let shotObjectUrl = null;
+  function showShotPreview(url, isObjectUrl = false) {
+    if (shotObjectUrl && shotObjectUrl !== url) {
+      URL.revokeObjectURL(shotObjectUrl);
+      shotObjectUrl = null;
+    }
+    if (!url) {
+      shotImage.style.display = 'none';
+      shotImage.removeAttribute('src');
+      shotEmpty.style.display = '';
+      return;
+    }
+    if (isObjectUrl) shotObjectUrl = url;
+    shotImage.src = url;
+    shotImage.style.display = '';
+    shotEmpty.style.display = 'none';
+  }
+  if (game.art && game.art.screenshot) {
+    shotImage.src = artUrl(game, 'screenshot');
+    shotImage.style.display = '';
+    shotEmpty.style.display = 'none';
+  }
+
+  const shotControls = el('div', 'cover-controls');
+  shotControls.append(el('small', '', 'Screenshot'));
+  const shotButtons = el('div', 'cover-row');
+  const chooseShot = el('button', 'btn tiny ghost', 'Choose image');
+  chooseShot.type = 'button';
+  const fetchShot = el('button', 'btn tiny ghost', 'Fetch from libretro');
+  fetchShot.type = 'button';
+  fetchShot.disabled = !LIBRETRO_REPOS[game.platform];
+  if (!LIBRETRO_REPOS[game.platform])
+    fetchShot.title = 'No screenshot source for this console yet';
+  shotButtons.append(chooseShot, fetchShot);
+  shotControls.append(shotButtons);
+  const shotStatus = el('small', 'cover-status', LIBRETRO_REPOS[game.platform]
+    ? 'In-game snap from libretro-thumbnails; a title screen is used when no snap exists.'
+    : 'Upload an image or place a screenshot next to the ROM.');
+  shotControls.append(shotStatus);
+  const shotInput = el('input');
+  shotInput.type = 'file';
+  shotInput.accept = 'image/png,image/jpeg,image/webp,image/gif';
+  shotInput.className = 'hidden';
+  shotControls.append(shotInput);
+  shotRow.append(shotControls);
+  body.append(shotRow);
+
+  chooseShot.addEventListener('click', () => shotInput.click());
+  shotInput.addEventListener('change', () => {
+    const file = shotInput.files && shotInput.files[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      toast('Choose an image file', 'error');
+      return;
+    }
+    pendingScreenshot = { blob: file, extension: imageExtension(file.name) };
+    showShotPreview(URL.createObjectURL(file), true);
+    shotStatus.textContent = `${file.name} · ready to save`;
+  });
+  fetchShot.addEventListener('click', async () => {
+    fetchShot.disabled = true;
+    const label = fetchShot.textContent;
+    fetchShot.textContent = 'Fetching…';
+    shotStatus.textContent = 'Looking through libretro screenshots…';
+    try {
+      const art = await fetchLibretroArt(game, 'screenshot');
+      pendingScreenshot = { blob: art.blob, extension: art.extension };
+      showShotPreview(URL.createObjectURL(art.blob), true);
+      shotStatus.textContent = art.sourceKind === 'title'
+        ? `Matched title screen ${art.name}`
+        : `Matched ${art.name}`;
+    } catch (error) {
+      shotStatus.textContent = error.message;
+      toast(error.message, 'error');
+    } finally {
+      fetchShot.disabled = !LIBRETRO_REPOS[game.platform];
+      fetchShot.textContent = label;
+    }
+  });
 
   const autoBar = el('div', 'auto-bar');
   const autoButton = el('button', 'btn tiny ghost', '✦ Auto-fill details');
@@ -2332,10 +2486,14 @@ function openMetadataEditor(game) {
       await api(`/api/games/${game.id}/metadata?${query}`, {
         method: 'POST',
       });
-      if (pendingArt) {
+      for (const [kind, pending] of [
+        ['box', pendingArt],
+        ['screenshot', pendingScreenshot],
+      ]) {
+        if (!pending) continue;
         const response = await fetch(
-          `/api/games/${game.id}/art?kind=box&ext=${encodeURIComponent(pendingArt.extension)}`,
-          { method: 'POST', body: pendingArt.blob, credentials: 'same-origin' },
+          `/api/games/${game.id}/art?kind=${kind}&ext=${encodeURIComponent(pending.extension)}`,
+          { method: 'POST', body: pending.blob, credentials: 'same-origin' },
         );
         if (!response.ok) {
           let data = null;
@@ -2345,8 +2503,11 @@ function openMetadataEditor(game) {
         state.artStamp = Date.now();
       }
       if (objectUrl) URL.revokeObjectURL(objectUrl);
+      if (shotObjectUrl) URL.revokeObjectURL(shotObjectUrl);
       closeModal();
-      toast(pendingArt ? 'Metadata and cover art saved' : 'Metadata saved', 'success');
+      toast(pendingArt || pendingScreenshot
+        ? 'Metadata and artwork saved'
+        : 'Metadata saved', 'success');
       await reloadDetail();
       await loadGames(true);
       await refreshCounts();
@@ -2361,9 +2522,9 @@ function openMetadataEditor(game) {
   openModal(modal);
 }
 
-/* ---------- bulk cover art ---------- */
+/* ---------- bulk artwork ---------- */
 
-async function fetchMissingCovers() {
+async function fetchMissingArtwork() {
   if (!requireWrites()) return;
   let games = [];
   try {
@@ -2372,20 +2533,28 @@ async function fetchMissingCovers() {
     toast(error.message, 'error');
     return;
   }
-  const missing = games.filter((game) =>
-    !(game.art && game.art.box) && LIBRETRO_REPOS[game.platform]);
+  const missing = [];
+  for (const game of games) {
+    if (!LIBRETRO_REPOS[game.platform]) continue;
+    const kinds = [];
+    if (!(game.art && game.art.box)) kinds.push('box');
+    if (!(game.art && game.art.screenshot)) kinds.push('screenshot');
+    if (kinds.length) missing.push({ game, kinds });
+  }
   if (!missing.length) {
-    toast('Every game either has cover art or uses a console without a cover source',
+    toast('Every game either has box art and a screenshot, or uses a console without a libretro source.',
       'success');
     return;
   }
-  if (!confirm(`Fetch cover art for ${missing.length} game${missing.length === 1 ? '' : 's'}? This queries libretro-thumbnails on GitHub.`)) return;
+  const imageCount = missing.reduce((sum, entry) => sum + entry.kinds.length, 0);
+  if (!confirm(`Fetch ${imageCount} missing image${imageCount === 1 ? '' : 's'} for ${missing.length} game${missing.length === 1 ? '' : 's'}? This queries libretro-thumbnails on GitHub.`)) return;
 
   const modal = el('div', 'modal');
   const head = el('div', 'modal-head');
   const headText = el('div');
-  headText.append(el('h2', '', 'Fetching cover art'));
-  headText.append(el('p', '', `Matching ${missing.length} games against libretro-thumbnails.`));
+  headText.append(el('h2', '', 'Fetching artwork'));
+  headText.append(el('p', '',
+    `Matching ${imageCount} image${imageCount === 1 ? '' : 's'} across ${missing.length} game${missing.length === 1 ? '' : 's'} against libretro-thumbnails.`));
   head.append(headText);
   const close = el('button', 'icon-btn', '×');
   close.type = 'button';
@@ -2403,32 +2572,41 @@ async function fetchMissingCovers() {
   modal.append(body);
   openModal(modal);
 
-  let added = 0;
+  let covers = 0;
+  let screenshots = 0;
   let skipped = 0;
   for (let index = 0; index < missing.length; index++) {
-    const game = missing[index];
+    const { game, kinds } = missing[index];
     status.textContent = `${index + 1} / ${missing.length} · ${game.title}`;
-    try {
-      const art = await fetchCoverArt(game);
-      const response = await fetch(
-        `/api/games/${game.id}/art?kind=box&ext=${encodeURIComponent(art.extension)}`,
-        { method: 'POST', body: art.blob, credentials: 'same-origin' },
-      );
-      if (!response.ok) throw new Error(`Upload failed (${response.status})`);
-      added++;
-      log.prepend(el('div', 'scrape-row ok', `${game.title} — ${art.name}`));
-    } catch (error) {
-      skipped++;
-      log.prepend(el('div', 'scrape-row missed', `${game.title} — ${error.message}`));
+    for (const kind of kinds) {
+      try {
+        const art = await fetchLibretroArt(game, kind);
+        const response = await fetch(
+          `/api/games/${game.id}/art?kind=${kind}&ext=${encodeURIComponent(art.extension)}`,
+          { method: 'POST', body: art.blob, credentials: 'same-origin' },
+        );
+        if (!response.ok) throw new Error(`Upload failed (${response.status})`);
+        if (kind === 'box') covers++;
+        else screenshots++;
+        const label = kind === 'box'
+          ? 'cover'
+          : (art.sourceKind === 'title' ? 'title screen' : 'screenshot');
+        log.prepend(el('div', 'scrape-row ok', `${game.title} — ${label} ${art.name}`));
+      } catch (error) {
+        skipped++;
+        log.prepend(el('div', 'scrape-row missed', `${game.title} (${kind}) — ${error.message}`));
+      }
+      if (log.childElementCount > 40) log.lastElementChild?.remove();
+      await new Promise((resolve) => setTimeout(resolve, 120));
     }
-    if (log.childElementCount > 40) log.lastElementChild?.remove();
     bar.style.width = `${Math.round(((index + 1) / missing.length) * 100)}%`;
-    await new Promise((resolve) => setTimeout(resolve, 120));
   }
-  status.textContent = `Done — added ${added} cover${added === 1 ? '' : 's'}` +
+  status.textContent = `Done — added ${covers} cover${covers === 1 ? '' : 's'} and ` +
+    `${screenshots} screenshot${screenshots === 1 ? '' : 's'}` +
     (skipped ? `, ${skipped} not matched` : '');
-  toast(`Added ${added} cover${added === 1 ? '' : 's'}`, 'success');
-  if (added) {
+  toast(`Added ${covers} cover${covers === 1 ? '' : 's'} and ${screenshots} screenshot${screenshots === 1 ? '' : 's'}`,
+    'success');
+  if (covers || screenshots) {
     state.artStamp = Date.now();
     await loadGames(true);
     await refreshCounts();
@@ -2758,14 +2936,14 @@ async function openManage() {
   artTitle.append(document.createTextNode('Bulk tools'));
   body.append(artTitle);
   const artHelp = el('p', 'manage-help',
-    'Fill in missing box art from libretro-thumbnails and suggest dates, companies, genre and descriptions from Wikidata and Wikipedia. Existing values are left alone, matches are shown for review, and everything is saved next to each ROM.');
+    'Fill in missing box art and screenshots from libretro-thumbnails, and suggest dates, companies, genre and descriptions from Wikidata and Wikipedia. Existing values are left alone, matches are shown for review, and everything is saved next to each ROM.');
   body.append(artHelp);
   const artRow = el('div', 'manage-actions');
-  const fetchAll = el('button', 'btn', 'Fetch missing covers');
+  const fetchAll = el('button', 'btn', 'Fetch missing artwork');
   fetchAll.type = 'button';
   fetchAll.addEventListener('click', () => {
     closeModal();
-    fetchMissingCovers();
+    fetchMissingArtwork();
   });
   const fillDetails = el('button', 'btn', 'Fill missing details');
   fillDetails.type = 'button';

@@ -111,6 +111,10 @@ int db_update_user(crom_db *database, long game_id, const char *favorite,
                    size_t error_size);
 int db_update_metadata(crom_db *database, long game_id, const game_t *metadata,
                        char *error, size_t error_size);
+int db_game_disc_ids(crom_db *database, long game_id, long **ids,
+                     size_t *count, char *error, size_t error_size);
+int db_game_discs_json(crom_db *database, long game_id, strbuf *out,
+                       char *error, size_t error_size);
 int db_list_saves(crom_db *database, long game_id, strbuf *out, char *error,
                   size_t error_size);
 int db_add_save(crom_db *database, long game_id, const char *kind,
@@ -121,6 +125,11 @@ int db_remove_save(crom_db *database, long game_id, const char *kind,
 int db_get_save(crom_db *database, long game_id, const char *kind,
                 const char *filename, long long *size,
                 long long *updated_at);
+int db_get_game_core(crom_db *database, long game_id, char *out,
+                     size_t capacity);
+int db_set_game_core(crom_db *database, long game_id, const char *core);
+int db_set_save_core(crom_db *database, long game_id, const char *kind,
+                     const char *filename, const char *core);
 int db_library_game_count(crom_db *database, long library_id, long *count);
 int db_libraries_json(crom_db *database, strbuf *out, char *error,
                       size_t error_size);
@@ -145,6 +154,9 @@ const char *gamelist_media_dir(const char *kind);
 
 const char *platform_name(const char *slug);
 const char *platform_core(const char *slug);
+size_t platform_extra_core_count(const char *slug);
+const char *platform_extra_core_at(const char *slug, size_t index);
+int platform_extra_core_valid(const char *slug, const char *core);
 const char *platform_slug_for_dir(const char *dirname);
 const char *platform_slug_for_ext(const char *extension);
 int platform_valid(const char *slug);

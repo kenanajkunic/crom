@@ -216,6 +216,20 @@ Each platform is mapped to an EmulatorJS system ID in `src/platforms.c`
 Intellivision, Dreamcast, and so on) simply show a "no emulator" message
 instead of the player.
 
+Where EmulatorJS ships more than one core for a system, the player shows a
+**Core** picker. The choice is saved per game and used on later launches.
+Save states record the core that created them, so crom only auto-loads a state
+with a matching core; switching cores starts from the shared save RAM instead
+of risking an incompatible state.
+
+Multi-disc PlayStation and Saturn sets are grouped at launch: when several
+discs share a platform and title, crom builds a cached ZIP containing a
+`Playlist.m3u` and each disc under `Disc 1/`, `Disc 2/`, and so on. EmulatorJS
+loads that set as one game, so the core's disk menu can swap discs. Saves and
+states are keyed to the first disc so they are shared across the set. The
+library still lists each disc as its own entry; launching any disc opens the
+same set.
+
 ### BIOS files
 
 Some systems need firmware before they will boot. crom looks for BIOS files in
@@ -240,11 +254,17 @@ via `EJS_biosUrl` and shows a warning when a required BIOS is missing.
 | Atari Lynx | yes | `lynxboot.img` |
 
 Save RAM and save states are stored on the server under
-`$XDG_STATE_HOME/crom/saves/<game-id>/<save|state>/<filename>`. The player
-uploads SRAM when the emulator writes it and on the "Sync saves" button; the
-newest state file is offered to EmulatorJS when a game starts. The sidebar on
-the player page also lets you upload, download, load and delete save files
-manually.
+`$XDG_STATE_HOME/crom/saves/<game-id>/<save|state>/<filename>`. SRAM syncs
+automatically when the emulator writes it, every minute as a fallback, and
+when the tab is hidden; **Sync saves** forces an immediate upload. Identical
+SRAM is skipped in the background so autosave does not churn versions. The
+sidebar on the player page also lets you upload, download, load and delete save
+files manually.
+
+The newest compatible state file is offered to EmulatorJS when a game starts.
+States carry the core that created them; if you switch cores, crom does not
+auto-load a state from another core. The sidebar lists each state's core in its
+tooltip.
 
 When an upload changes an existing save, crom keeps the previous file under
 `<kind>/.history/<filename>.<timestamp>`. The ten most recent versions per file
@@ -306,6 +326,10 @@ then writes a fresh file.
 | GET | `/api/games` | paged list; filters `platform`, `q`, `favorite`, `status`, `library`, `sort`, `limit` (max 10000), `offset` |
 | GET | `/api/games/<id>` | full game record, including saves |
 | GET | `/api/games/<id>/rom` | ROM download (supports range requests) |
+| GET | `/api/games/<id>/discs` | grouped multi-disc metadata for the player |
+| GET | `/api/games/<id>/discset` | M3U ZIP containing every disc in the set |
+| GET | `/api/games/<id>/core` | emulator core options and the saved choice |
+| POST | `/api/games/<id>/core?core=<name>` | choose a per-game core; empty resets to default |
 | GET | `/api/games/<id>/bios/<filename>` | BIOS file for the game's system (filename must match the configured BIOS) |
 | GET | `/api/bios?library=<id>` | BIOS status for every supported system |
 | POST | `/api/bios?platform=psx&library=1&filename=scph5501.bin` | upload a BIOS (raw body) |

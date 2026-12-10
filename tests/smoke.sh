@@ -267,6 +267,20 @@ filtered=$(curl -fsS "$BASE/api/games?q=zelda")
 check_contains "search filter" "$filtered" '"total":1'
 check_contains "search result" "$filtered" '"title":"Legend of Zelda, The"'
 
+printf '==> core settings\n'
+core=$(curl -fsS "$BASE/api/games/1/core")
+check_contains "core options" "$core" '"options":["nestopia"]'
+check_contains "core starts default" "$core" '"core":""'
+curl -fsS -X POST "$BASE/api/games/1/core?core=nestopia" >/dev/null
+core=$(curl -fsS "$BASE/api/games/1/core")
+check_contains "core saved" "$core" '"core":"nestopia"'
+check_status "invalid core rejected" 400 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+        "$BASE/api/games/1/core?core=not-a-core")"
+curl -fsS -X POST "$BASE/api/games/1/core?core=" >/dev/null
+core=$(curl -fsS "$BASE/api/games/1/core")
+check_contains "core reset" "$core" '"core":""'
+
 printf '==> metadata editing\n'
 metadata=$(curl -fsS -X POST \
     "$BASE/api/games/1/metadata?title=Super%20Mario%20Bros.&release_date=1985-09-13&developer=Nintendo&publisher=Nintendo&genre=Platformer&players=2&rating=9.5&description=Updated%20description.")
@@ -416,6 +430,12 @@ printf 'SAVE5' | curl -fsS -X POST --data-binary @- \
     "$BASE/api/games/1/saves?kind=state&filename=slot%201.state" >/dev/null
 saves=$(curl -fsS "$BASE/api/games/1/saves")
 check_contains "state with space listed" "$saves" '"filename":"slot 1.state"'
+
+printf 'CORESTATE' | curl -fsS -X POST --data-binary @- \
+    "$BASE/api/games/1/saves?kind=state&filename=core.state&core=nestopia" >/dev/null
+saves=$(curl -fsS "$BASE/api/games/1/saves")
+check_contains "state core listed" "$saves" '"core":"nestopia"'
+curl -fsS -X DELETE "$BASE/api/games/1/saves/state/core.state" >/dev/null
 
 curl -fsS -X DELETE "$BASE/api/games/1/saves/state/slot%201.state" >/dev/null
 saves=$(curl -fsS "$BASE/api/games/1/saves")
@@ -586,6 +606,12 @@ printf 'FILE "Cue Multi (Track 1).bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 
     > "$TMP/roms/psx/Cue Multi.cue"
 printf 'TRACKONE' > "$TMP/roms/psx/Cue Multi (Track 1).bin"
 printf 'TRACKTWO' > "$TMP/roms/psx/Cue Multi (Track 2).bin"
+printf 'FILE "Two Discs (Disc 1).bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n' \
+    > "$TMP/roms/psx/Two Discs (Disc 1).cue"
+printf 'DISC1DATA' > "$TMP/roms/psx/Two Discs (Disc 1).bin"
+printf 'FILE "Two Discs (Disc 2).bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n' \
+    > "$TMP/roms/psx/Two Discs (Disc 2).cue"
+printf 'DISC2DATA' > "$TMP/roms/psx/Two Discs (Disc 2).bin"
 curl -fsS -X POST "$BASE/api/scan" >/dev/null
 cues=$(curl -fsS "$BASE/api/games?q=Cue")
 check_contains "single cue indexed" "$cues" '"title":"Cue Single"'
@@ -615,6 +641,25 @@ if cmp -s "$TMP/zip-start.bin" "$TMP/zip-magic.bin"; then
     ok "multi-track archive is a zip"
 else
     bad "multi-track archive is a zip"
+fi
+
+two_discs=$(curl -fsS "$BASE/api/games?q=Two%20Discs")
+check_contains "two-disc set indexed" "$two_discs" '"total":2'
+disc_id=$(printf '%s' "$two_discs" |
+    sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' | head -n 1)
+disc_set=$(curl -fsS "$BASE/api/games/$disc_id/discs")
+disc_count=$(printf '%s' "$disc_set" | grep -o '"id":' | wc -l | tr -d ' ')
+check_status "disc set grouped" 2 "$disc_count"
+check_contains "second disc listed" "$disc_set" '"disc":2'
+curl -fsS -D "$TMP/discset.headers" -o "$TMP/discset.zip" \
+    "$BASE/api/games/$disc_id/discset"
+check_contains "disc set archive" "$(cat "$TMP/discset.headers")" \
+    'Content-Type: application/zip'
+head -c 2 "$TMP/discset.zip" > "$TMP/discset-start.bin"
+if cmp -s "$TMP/discset-start.bin" "$TMP/zip-magic.bin"; then
+    ok "disc set archive is a zip"
+else
+    bad "disc set archive is a zip"
 fi
 
 printf '==> version tags\n'

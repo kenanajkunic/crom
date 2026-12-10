@@ -61,6 +61,7 @@ struct request_state {
     long game_id;
     char save_kind[16];
     char save_filename[256];
+    char save_core[64];
     char art_kind[16];
     char art_relative[CROM_PATH_MAX];
     char bios_platform[32];
@@ -1368,7 +1369,8 @@ static int parse_m3u_set(library_t *library, const char *m3u_path,
 }
 
 static int build_disc_set(library_t *library, const game_t *game,
-                          disc_set *set, char *error, size_t error_size)
+                          const char *prefix, int force_zip, disc_set *set,
+                          char *error, size_t error_size)
 {
     char primary[CROM_PATH_MAX];
     int written = snprintf(primary, sizeof(primary), "%s/%s", library->path,
@@ -1388,10 +1390,10 @@ static int build_disc_set(library_t *library, const game_t *game,
     int files = 0;
     int tracks = 0;
     if (has_extension(game->path, ".cue")) {
-        if (parse_cue_set(library, primary, directory, "", 0, set, &files,
+        if (parse_cue_set(library, primary, directory, prefix, 0, set, &files,
                           &tracks, error, error_size) != 0)
             return -1;
-        if (files == 1 && tracks <= 1) {
+        if (files == 1 && tracks <= 1 && !force_zip) {
             snprintf(set->direct, sizeof(set->direct), "%s",
                      set->entries[0].path);
             snprintf(set->direct_name, sizeof(set->direct_name), "%s",
@@ -1399,7 +1401,7 @@ static int build_disc_set(library_t *library, const game_t *game,
             disc_set_free(set);
             return 0;
         }
-        if (files == 0) {
+        if (files == 0 && !force_zip) {
             snprintf(set->direct, sizeof(set->direct), "%s", primary);
             snprintf(set->direct_name, sizeof(set->direct_name), "%s",
                      base_name);
@@ -1408,10 +1410,10 @@ static int build_disc_set(library_t *library, const game_t *game,
         }
         set->zip_needed = 1;
     } else if (has_extension(game->path, ".gdi")) {
-        if (parse_gdi_set(library, primary, directory, "", set, &files,
+        if (parse_gdi_set(library, primary, directory, prefix, set, &files,
                           &tracks, error, error_size) != 0)
             return -1;
-        if (files == 0) {
+        if (files == 0 && !force_zip) {
             snprintf(set->direct, sizeof(set->direct), "%s", primary);
             snprintf(set->direct_name, sizeof(set->direct_name), "%s",
                      base_name);
@@ -1420,10 +1422,10 @@ static int build_disc_set(library_t *library, const game_t *game,
         }
         set->zip_needed = 1;
     } else if (has_extension(game->path, ".m3u")) {
-        if (parse_m3u_set(library, primary, directory, "", 0, set, &files,
+        if (parse_m3u_set(library, primary, directory, prefix, 0, set, &files,
                           error, error_size) != 0)
             return -1;
-        if (files == 0) {
+        if (files == 0 && !force_zip) {
             snprintf(set->direct, sizeof(set->direct), "%s", primary);
             snprintf(set->direct_name, sizeof(set->direct_name), "%s",
                      base_name);
@@ -1432,12 +1434,24 @@ static int build_disc_set(library_t *library, const game_t *game,
         }
         set->zip_needed = 1;
     } else {
-        snprintf(set->direct, sizeof(set->direct), "%s", primary);
-        snprintf(set->direct_name, sizeof(set->direct_name), "%s", base_name);
-        return 0;
+        if (!force_zip) {
+            snprintf(set->direct, sizeof(set->direct), "%s", primary);
+            snprintf(set->direct_name, sizeof(set->direct_name), "%s",
+                     base_name);
+            return 0;
+        }
+        set->zip_needed = 1;
     }
 
-    if (disc_set_add(set, primary, base_name) != 0) {
+    char entry_name[512];
+    int name_written = snprintf(entry_name, sizeof(entry_name), "%s%s",
+                                prefix ? prefix : "", base_name);
+    if (name_written < 0 || (size_t)name_written >= sizeof(entry_name)) {
+        if (error)
+            snprintf(error, error_size, "disc name too long");
+        return -1;
+    }
+    if (disc_set_add(set, primary, entry_name) != 0) {
         if (error)
             snprintf(error, error_size, "out of memory");
         return -1;
@@ -1487,6 +1501,8 @@ static int disc_set_fresh(const char *zip_path, const disc_set *set)
         return 0;
     time_t newest = 0;
     for (size_t i = 0; i < set->count; ++i) {
+        if (strcmp(set->entries[i].name, "Playlist.m3u") == 0)
+            continue;
         struct stat source;
         if (stat(set->entries[i].path, &source) != 0)
             return 0;
@@ -1496,17 +1512,13 @@ static int disc_set_fresh(const char *zip_path, const disc_set *set)
     return info.st_mtime >= newest;
 }
 
-static int ensure_romset(const game_t *game, disc_set *set, char *out,
-                         size_t capacity, char *error, size_t error_size)
+static int ensure_archive(const char *zip_path, disc_set *set, char *out,
+                          size_t capacity, char *error, size_t error_size)
 {
     if (!set->zip_needed) {
         int written = snprintf(out, capacity, "%s", set->direct);
         return written >= 0 && (size_t)written < capacity ? 0 : -1;
     }
-    char zip_path[CROM_PATH_MAX];
-    if (romset_cache_path(game, zip_path, sizeof(zip_path), error,
-                          error_size) != 0)
-        return -1;
     if (disc_set_fresh(zip_path, set)) {
         snprintf(out, capacity, "%s", zip_path);
         return 0;
@@ -1567,6 +1579,225 @@ static int ensure_romset(const game_t *game, disc_set *set, char *out,
     return 0;
 }
 
+static int ensure_romset(const game_t *game, disc_set *set, char *out,
+                         size_t capacity, char *error, size_t error_size)
+{
+    char zip_path[CROM_PATH_MAX];
+    if (romset_cache_path(game, zip_path, sizeof(zip_path), error,
+                          error_size) != 0)
+        return -1;
+    return ensure_archive(zip_path, set, out, capacity, error, error_size);
+}
+
+static int bundle_cache_path(const game_t *game, const long *ids,
+                             size_t count, char *out, size_t capacity,
+                             char *error, size_t error_size)
+{
+    char directory[CROM_PATH_MAX];
+    if (make_path(database.state_dir, "cache/romsets", directory,
+                  sizeof(directory)) != 0) {
+        if (error)
+            snprintf(error, error_size, "cache path too long");
+        return -1;
+    }
+    if (mkdir_p(directory, error, error_size) != 0)
+        return -1;
+    char key[512];
+    int used = snprintf(key, sizeof(key), "%s", game->path ? game->path : "");
+    for (size_t i = 0; i < count && used > 0 && (size_t)used < sizeof(key); ++i)
+        used += snprintf(key + used, sizeof(key) - (size_t)used, "|%ld", ids[i]);
+    uint64_t hash = path_hash(key);
+    int written = snprintf(out, capacity, "%s/%ld-%016llx.zip", directory,
+                           game->id, (unsigned long long)hash);
+    if (written < 0 || (size_t)written >= capacity) {
+        if (error)
+            snprintf(error, error_size, "cache path too long");
+        return -1;
+    }
+    return 0;
+}
+
+static int ensure_multi_disc(const game_t *primary, const long *ids,
+                             size_t count, char *out, size_t capacity,
+                             char *error, size_t error_size)
+{
+    library_t *library = library_by_id(primary->library_id);
+    if (!library) {
+        if (error)
+            snprintf(error, error_size, "library not found");
+        return -1;
+    }
+    char zip_path[CROM_PATH_MAX];
+    if (bundle_cache_path(primary, ids, count, zip_path, sizeof(zip_path),
+                          error, error_size) != 0)
+        return -1;
+    disc_set set = {0};
+    strbuf playlist;
+    sb_init(&playlist);
+    sb_puts(&playlist, "#EXTM3U\n");
+    for (size_t i = 0; i < count; ++i) {
+        game_t game;
+        char message[512] = {0};
+        int result = db_get_game(&database, ids[i], &game, message,
+                                 sizeof(message));
+        if (result != 0) {
+            if (error)
+                snprintf(error, error_size, "%s",
+                         message[0] ? message : "cannot read disc");
+            sb_free(&playlist);
+            disc_set_free(&set);
+            return -1;
+        }
+        char prefix[32];
+        snprintf(prefix, sizeof(prefix), "Disc %zu/", i + 1);
+        disc_set one = {0};
+        if (build_disc_set(library, &game, prefix, 1, &one, message,
+                           sizeof(message)) != 0) {
+            if (error)
+                snprintf(error, error_size, "%s",
+                         message[0] ? message : "cannot read disc");
+            game_free(&game);
+            sb_free(&playlist);
+            disc_set_free(&set);
+            return -1;
+        }
+        for (size_t j = 0; j < one.count; ++j) {
+            if (disc_set_add(&set, one.entries[j].path,
+                             one.entries[j].name) != 0) {
+                if (error)
+                    snprintf(error, error_size, "out of memory");
+                disc_set_free(&one);
+                game_free(&game);
+                sb_free(&playlist);
+                disc_set_free(&set);
+                return -1;
+            }
+        }
+        sb_printf(&playlist, "%s%s\n", prefix, game.filename);
+        disc_set_free(&one);
+        game_free(&game);
+    }
+
+    char directory[CROM_PATH_MAX];
+    if (make_path(database.state_dir, "cache/romsets", directory,
+                  sizeof(directory)) != 0) {
+        if (error)
+            snprintf(error, error_size, "cache path too long");
+        sb_free(&playlist);
+        disc_set_free(&set);
+        return -1;
+    }
+    if (mkdir_p(directory, error, error_size) != 0) {
+        sb_free(&playlist);
+        disc_set_free(&set);
+        return -1;
+    }
+    char playlist_path[CROM_PATH_MAX];
+    int written = snprintf(playlist_path, sizeof(playlist_path),
+                           "%s/playlist-XXXXXX", directory);
+    if (written < 0 || (size_t)written >= sizeof(playlist_path)) {
+        if (error)
+            snprintf(error, error_size, "cache path too long");
+        sb_free(&playlist);
+        disc_set_free(&set);
+        return -1;
+    }
+    int fd = mkstemp(playlist_path);
+    if (fd < 0) {
+        if (error)
+            snprintf(error, error_size, "cannot create playlist");
+        sb_free(&playlist);
+        disc_set_free(&set);
+        return -1;
+    }
+    FILE *playlist_file = fdopen(fd, "wb");
+    if (!playlist_file) {
+        close(fd);
+        unlink(playlist_path);
+        if (error)
+            snprintf(error, error_size, "cannot create playlist");
+        sb_free(&playlist);
+        disc_set_free(&set);
+        return -1;
+    }
+    const char *text = sb_cstr(&playlist);
+    size_t text_length = strlen(text);
+    if (fwrite(text, 1, text_length, playlist_file) != text_length ||
+        fclose(playlist_file) != 0) {
+        unlink(playlist_path);
+        if (error)
+            snprintf(error, error_size, "cannot write playlist");
+        sb_free(&playlist);
+        disc_set_free(&set);
+        return -1;
+    }
+    if (disc_set_add(&set, playlist_path, "Playlist.m3u") != 0) {
+        unlink(playlist_path);
+        if (error)
+            snprintf(error, error_size, "out of memory");
+        sb_free(&playlist);
+        disc_set_free(&set);
+        return -1;
+    }
+    set.zip_needed = 1;
+    int result = ensure_archive(zip_path, &set, out, capacity, error,
+                                error_size);
+    unlink(playlist_path);
+    sb_free(&playlist);
+    disc_set_free(&set);
+    return result;
+}
+
+static enum MHD_Result api_game_file(struct MHD_Connection *connection, long id,
+                                     const char *kind);
+
+static enum MHD_Result api_game_discset(struct MHD_Connection *connection,
+                                        long id)
+{
+    game_t game;
+    char error[512] = {0};
+    int result = db_get_game(&database, id, &game, error, sizeof(error));
+    if (result == 1)
+        return send_error(connection, MHD_HTTP_NOT_FOUND, "game not found");
+    if (result != 0) {
+        game_free(&game);
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          error[0] ? error : "cannot read game");
+    }
+    long *ids = NULL;
+    size_t count = 0;
+    if (db_game_disc_ids(&database, id, &ids, &count, error,
+                         sizeof(error)) != 0) {
+        free(ids);
+        game_free(&game);
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          error[0] ? error : "cannot read discs");
+    }
+    if (count <= 1) {
+        free(ids);
+        game_free(&game);
+        return api_game_file(connection, id, "rom");
+    }
+    char archive[CROM_PATH_MAX];
+    if (ensure_multi_disc(&game, ids, count, archive, sizeof(archive), error,
+                          sizeof(error)) != 0) {
+        free(ids);
+        game_free(&game);
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          error[0] ? error : "cannot build disc set");
+    }
+    char name[512];
+    snprintf(name, sizeof(name), "%s.zip",
+             game.title ? game.title : "game");
+    char *disposition = content_disposition(name, 1);
+    enum MHD_Result queued = serve_file(connection, archive, "application/zip",
+                                        disposition, "private, no-store");
+    free(disposition);
+    free(ids);
+    game_free(&game);
+    return queued;
+}
+
 static enum MHD_Result api_game_file(struct MHD_Connection *connection, long id,
                                      const char *kind)
 {
@@ -1615,7 +1846,7 @@ static enum MHD_Result api_game_file(struct MHD_Connection *connection, long id,
     if (strcmp(kind, "rom") == 0 && is_disc_container(game.path)) {
         disc_set set = {0};
         char disc_error[512] = {0};
-        if (build_disc_set(library, &game, &set, disc_error,
+        if (build_disc_set(library, &game, "", 0, &set, disc_error,
                            sizeof(disc_error)) != 0) {
             disc_set_free(&set);
             game_free(&game);
@@ -1779,6 +2010,107 @@ static enum MHD_Result api_bios_delete(struct MHD_Connection *connection)
         return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                           "cannot delete BIOS file");
     return send_ok(connection);
+}
+
+static enum MHD_Result send_game_core(struct MHD_Connection *connection,
+                                      long id, const game_t *game)
+{
+    char saved[64] = {0};
+    int selected = db_get_game_core(&database, id, saved, sizeof(saved));
+    if (selected < 0)
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          "cannot read core setting");
+    if (selected && !platform_extra_core_valid(game->platform, saved)) {
+        db_set_game_core(&database, id, NULL);
+        saved[0] = '\0';
+        selected = 0;
+    }
+    strbuf body;
+    sb_init(&body);
+    sb_puts(&body, "{\"core\":");
+    sb_json_string(&body, selected ? saved : "");
+    sb_puts(&body, ",\"system\":");
+    const char *system = platform_core(game->platform);
+    if (system)
+        sb_json_string(&body, system);
+    else
+        sb_puts(&body, "null");
+    sb_puts(&body, ",\"options\":[");
+    size_t count = platform_extra_core_count(game->platform);
+    for (size_t i = 0; i < count; ++i) {
+        if (i)
+            sb_putc(&body, ',');
+        sb_json_string(&body, platform_extra_core_at(game->platform, i));
+    }
+    sb_puts(&body, "]}");
+    enum MHD_Result result = send_json(connection, MHD_HTTP_OK, &body);
+    sb_free(&body);
+    return result;
+}
+
+static enum MHD_Result api_game_discs(struct MHD_Connection *connection,
+                                      long id)
+{
+    strbuf body;
+    sb_init(&body);
+    char error[512] = {0};
+    int result = db_game_discs_json(&database, id, &body, error,
+                                    sizeof(error));
+    if (result == 1) {
+        sb_free(&body);
+        return send_error(connection, MHD_HTTP_NOT_FOUND, "game not found");
+    }
+    if (result != 0) {
+        sb_free(&body);
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          error[0] ? error : "cannot read discs");
+    }
+    enum MHD_Result queued = send_json(connection, MHD_HTTP_OK, &body);
+    sb_free(&body);
+    return queued;
+}
+
+static enum MHD_Result api_get_game_core(struct MHD_Connection *connection,
+                                         long id)
+{
+    game_t game;
+    char error[512] = {0};
+    int result = db_get_game(&database, id, &game, error, sizeof(error));
+    if (result == 1)
+        return send_error(connection, MHD_HTTP_NOT_FOUND, "game not found");
+    if (result != 0)
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          error[0] ? error : "cannot read game");
+    enum MHD_Result queued = send_game_core(connection, id, &game);
+    game_free(&game);
+    return queued;
+}
+
+static enum MHD_Result api_set_game_core(struct MHD_Connection *connection,
+                                         long id)
+{
+    game_t game;
+    char error[512] = {0};
+    int result = db_get_game(&database, id, &game, error, sizeof(error));
+    if (result == 1)
+        return send_error(connection, MHD_HTTP_NOT_FOUND, "game not found");
+    if (result != 0)
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          error[0] ? error : "cannot read game");
+    const char *core = query_value(connection, "core");
+    if (core && *core && !platform_extra_core_valid(game.platform, core)) {
+        game_free(&game);
+        return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                          "unsupported core for this platform");
+    }
+    if (db_set_game_core(&database, id, core && *core ? core : NULL) != 0) {
+        game_free(&game);
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          "cannot save core setting");
+    }
+    enum MHD_Result queued = send_game_core(connection, id, &game);
+    game_free(&game);
+    return queued;
 }
 
 static enum MHD_Result api_update_user(struct MHD_Connection *connection,
@@ -2835,6 +3167,9 @@ static enum MHD_Result begin_save_upload(struct MHD_Connection *connection,
     state->overwrite = 1;
     snprintf(state->save_kind, sizeof(state->save_kind), "%s", kind);
     snprintf(state->save_filename, sizeof(state->save_filename), "%s", filename);
+    const char *core = query_value(connection, "core");
+    snprintf(state->save_core, sizeof(state->save_core), "%s",
+             core && *core ? core : "");
     snprintf(state->temporary, sizeof(state->temporary), "%s", temporary);
     snprintf(state->destination, sizeof(state->destination), "%s", destination);
     return MHD_YES;
@@ -3175,6 +3510,11 @@ static enum MHD_Result finish_upload(struct MHD_Connection *connection,
                     state->save_filename, size, error, sizeof(error)) != 0)
         return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                           error[0] ? error : "cannot record save");
+    if (strcmp(state->save_kind, "state") == 0 &&
+        db_set_save_core(&database, state->game_id, state->save_kind,
+                         state->save_filename, state->save_core) != 0)
+        fprintf(stderr, "crom: cannot record state core for %s\n",
+                state->save_filename);
     strbuf body;
     sb_init(&body);
     sb_puts(&body, "{\"ok\":true,\"save\":{\"kind\":");
@@ -3266,6 +3606,12 @@ static enum MHD_Result route_get(struct MHD_Connection *connection,
             return api_game_file(connection, id, "art");
         if (strcmp(rest, "/video") == 0)
             return api_game_file(connection, id, "video");
+        if (strcmp(rest, "/core") == 0)
+            return api_get_game_core(connection, id);
+        if (strcmp(rest, "/discs") == 0)
+            return api_game_discs(connection, id);
+        if (strcmp(rest, "/discset") == 0)
+            return api_game_discset(connection, id);
         if (strcmp(rest, "/saves") == 0)
             return api_list_saves(connection, id);
         if (strncmp(rest, "/saves/", 7) == 0) {
@@ -3317,6 +3663,8 @@ static enum MHD_Result route_post(struct MHD_Connection *connection,
             return api_update_metadata(connection, id);
         if (strcmp(rest, "/user") == 0)
             return api_update_user(connection, id);
+        if (strcmp(rest, "/core") == 0)
+            return api_set_game_core(connection, id);
         if (strcmp(rest, "/saves") == 0)
             return send_error(connection, MHD_HTTP_BAD_REQUEST,
                               "save upload must be a raw body");

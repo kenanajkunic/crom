@@ -7,7 +7,7 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
 const match = window.location.pathname.match(/^\/play\/(\d+)\/?$/);
-const gameId = match ? Number(match[1]) : 0;
+let gameId = match ? Number(match[1]) : 0;
 
 const status = {
   game: null,
@@ -15,6 +15,10 @@ const status = {
   saves: [],
   syncing: false,
   autosaveTimer: null,
+  core: null,
+  coreInfo: null,
+  saveSignature: null,
+  discs: null,
   uploadFile: null,
   played: false,
   bios: null,
@@ -103,7 +107,12 @@ function saveUrl(save) {
 }
 
 function latest(kind) {
-  const filtered = status.saves.filter((save) => save.kind === kind);
+  const alternateCore = Boolean(status.coreInfo && status.coreInfo.core);
+  const filtered = status.saves.filter((save) =>
+    save.kind === kind &&
+    (kind !== 'state' ||
+      save.core === status.core ||
+      (!alternateCore && !save.core)));
   filtered.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   return filtered[0] || null;
 }
@@ -151,7 +160,7 @@ function renderHeader() {
     cover.append(fallbackCover());
   }
 
-  const core = game.core || null;
+  const core = status.core || game.core || null;
   $('#core-info').textContent = core
     ? `Core: ${core}${status.config.emulatorjs ? '' : ' · EmulatorJS not installed'}`
     : 'No emulator core mapped';
@@ -187,6 +196,52 @@ function fallbackCover() {
   return box;
 }
 
+function renderCorePicker() {
+  const picker = $('#core-picker');
+  const select = $('#core-select');
+  const info = status.coreInfo;
+  if (!info || !Array.isArray(info.options) || !info.options.length) {
+    picker.classList.add('hidden');
+    return;
+  }
+  select.replaceChildren();
+  const fallback = el('option', '', 'Default');
+  fallback.value = '';
+  select.append(fallback);
+  for (const core of info.options) {
+    const option = el('option', '', core);
+    option.value = core;
+    select.append(option);
+  }
+  select.value = info.core || '';
+  select.disabled = !status.config.writes;
+  select.title = status.config.writes
+    ? 'Choose a core; the player restarts'
+    : 'Writes are disabled for this client';
+  select.onchange = async () => {
+    const next = select.value;
+    if (next === (status.coreInfo.core || '')) return;
+    const label = next || 'the default core';
+    if (!confirm(`Restart with ${label}? Save states from another core may not load.`)) {
+      select.value = status.coreInfo.core || '';
+      return;
+    }
+    select.disabled = true;
+    try {
+      if (manager()) await syncNow().catch(() => {});
+      status.coreInfo = await api(
+        `/api/games/${gameId}/core?core=${encodeURIComponent(next)}`,
+        { method: 'POST' });
+      location.reload();
+    } catch (error) {
+      toast(error.message, 'error');
+      select.disabled = !status.config.writes;
+      select.value = status.coreInfo.core || '';
+    }
+  };
+  picker.classList.remove('hidden');
+}
+
 function renderSaves() {
   const list = $('#save-list');
   list.replaceChildren();
@@ -204,7 +259,8 @@ function renderSaves() {
     const row = el('div', 'side-save');
     row.append(el('span', `kind ${save.kind}`, save.kind === 'state' ? 'state' : 'save'));
     const name = el('span', 'name', save.filename);
-    name.title = `${save.filename} · ${formatDate(save.updatedAt)}`;
+    name.title = `${save.filename} · ${formatDate(save.updatedAt)}` +
+      (save.core ? ` · ${save.core}` : '');
     row.append(name);
     row.append(el('span', 'size', formatSize(save.size)));
 
@@ -304,7 +360,7 @@ function installHooks() {
 
   window.EJS_onSaveSave = function (payload) {
     if (payload && payload.save && status.config.writes) {
-      uploadBytes('save', safeName('srm'), payload.save).catch((error) => {
+      uploadSaveRam(payload.save).catch((error) => {
         toast(`Save sync failed: ${error.message}`, 'error');
       });
     }
@@ -318,7 +374,7 @@ async function startEmulator() {
     showMessage('setup');
     return;
   }
-  if (!game.core) {
+  if (!status.core && !game.core) {
     showMessage('unsupported');
     return;
   }
@@ -328,8 +384,10 @@ async function startEmulator() {
 
   const newestState = latest('state');
   window.EJS_player = '#game';
-  window.EJS_core = game.core;
-  window.EJS_gameUrl = `/api/games/${game.id}/rom`;
+  window.EJS_core = status.core || game.core;
+  window.EJS_gameUrl = status.discs && status.discs.length > 1
+    ? `/api/games/${gameId}/discset`
+    : `/api/games/${game.id}/rom`;
   window.EJS_gameName = game.title;
   if (status.bios && status.bios.present) {
     /* EmulatorJS names the file after the URL's last segment, so the BIOS
@@ -344,7 +402,9 @@ async function startEmulator() {
   /* Only the PSP and DOS cores require threads. Enabling threaded cores for
      everything makes old systems use heavier builds and needs the matching
      -thread core files on disk. */
-  window.EJS_threads = (game.core === 'psp' || game.core === 'dos') &&
+  const core = status.core || game.core;
+  window.EJS_threads = (core === 'psp' || core === 'ppsspp' ||
+    core === 'dos' || core === 'dosbox_pure') &&
     window.crossOriginIsolated === true;
   window.EJS_defaultOptions = { 'save-state-location': 'browser' };
   if (newestState) window.EJS_loadStateURL = saveUrl(newestState);
@@ -419,12 +479,32 @@ async function refreshSaves() {
 async function uploadBytes(kind, filename, bytes) {
   if (!status.config.writes) throw new Error('writes are disabled for this client');
   const params = new URLSearchParams({ kind, filename });
+  if (kind === 'state' && status.core)
+    params.set('core', status.core);
   const query = params.toString().replace(/\+/g, '%20');
   await api(`/api/games/${gameId}/saves?${query}`, {
     method: 'POST',
     body: bytes,
   });
   await refreshSaves();
+}
+
+function saveFingerprint(bytes) {
+  let hash = 2166136261;
+  for (let index = 0; index < bytes.length; index++) {
+    hash ^= bytes[index];
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${bytes.length}:${hash >>> 0}`;
+}
+
+async function uploadSaveRam(bytes, force = false) {
+  if (!bytes || !bytes.byteLength) return false;
+  const signature = saveFingerprint(bytes);
+  if (!force && signature === status.saveSignature) return false;
+  await uploadBytes('save', safeName('srm'), bytes);
+  status.saveSignature = signature;
+  return true;
 }
 
 async function syncNow() {
@@ -449,10 +529,8 @@ async function syncNow() {
       stateFile = mgr.getState ? mgr.getState() : null;
     } catch (_) { stateFile = null; }
 
-    if (saveFile && saveFile.byteLength) {
-      await uploadBytes('save', safeName('srm'), saveFile);
+    if (await uploadSaveRam(saveFile, true))
       uploaded++;
-    }
     if (stateFile && stateFile.byteLength) {
       await uploadBytes('state', safeName('state'), stateFile);
       uploaded++;
@@ -473,9 +551,9 @@ async function syncNow() {
   }
 }
 
-async function autosave() {
+async function autosave(force = false) {
   if (status.syncing || !status.config.writes) return;
-  if (document.visibilityState === 'hidden') return;
+  if (!force && document.visibilityState === 'hidden') return;
   const checkbox = $('#autosave');
   if (!checkbox.checked) return;
   const mgr = manager();
@@ -484,8 +562,9 @@ async function autosave() {
     const file = mgr.getSaveFile ? mgr.getSaveFile() : null;
     if (!file || !file.byteLength) return;
     status.syncing = true;
-    await uploadBytes('save', safeName('srm'), file);
-    setStatus(`Autosaved SRAM at ${new Date().toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit', hour12: false })}`);
+    if (await uploadSaveRam(file)) {
+      setStatus(`Autosaved SRAM at ${new Date().toLocaleTimeString(UI_LOCALE, { hour: '2-digit', minute: '2-digit', hour12: false })}`);
+    }
   } catch (_) {
     /* autosave is best-effort */
   } finally {
@@ -507,6 +586,9 @@ function applySaveBytes(save, bytes) {
 }
 
 async function restoreSave(save) {
+  if (save.kind === 'state' && save.core && save.core !== status.core &&
+      !confirm(`This state was created with ${save.core}. Load it with ${status.core} anyway?`))
+    return;
   try {
     const response = await fetch(saveUrl(save), { credentials: 'same-origin' });
     if (!response.ok) throw new Error('could not download save');
@@ -687,6 +769,7 @@ function bindEvents() {
     if (document.visibilityState === 'hidden') {
       flushPlayTime(true);
       status.playStarted = 0;
+      autosave(true).catch(() => {});
     } else if (status.playActive && !status.playStarted) {
       status.playStarted = Date.now();
     }
@@ -715,13 +798,27 @@ async function init() {
     return;
   }
   try {
-    const [game, config] = await Promise.all([
+    const [game, config, coreInfo, discInfo] = await Promise.all([
       api(`/api/games/${gameId}`),
       api('/api/config'),
+      api(`/api/games/${gameId}/core`).catch(() => null),
+      api(`/api/games/${gameId}/discs`).catch(() => null),
     ]);
     status.game = game;
     status.config = config;
+    status.coreInfo = coreInfo;
+    status.core = coreInfo && coreInfo.core ? coreInfo.core : (game.core || null);
     status.saves = Array.isArray(game.saves) ? game.saves : [];
+    const discs = discInfo && Array.isArray(discInfo.discs) ? discInfo.discs : [];
+    if (discs.length > 1 && (game.platform === 'psx' || game.platform === 'saturn')) {
+      status.discs = discs;
+      const primary = Number(discInfo.primary);
+      if (primary && primary !== gameId) {
+        gameId = primary;
+        const primaryGame = await api(`/api/games/${gameId}`);
+        status.saves = Array.isArray(primaryGame.saves) ? primaryGame.saves : [];
+      }
+    }
     try {
       const bios = await api(
         `/api/bios?library=${encodeURIComponent(game.libraryId)}`);
@@ -731,6 +828,7 @@ async function init() {
       status.bios = null;
     }
     renderHeader();
+    renderCorePicker();
     renderSaves();
     await startEmulator();
     status.autosaveTimer = setInterval(autosave, 60000);

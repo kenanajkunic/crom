@@ -279,6 +279,67 @@ const char *platform_core(const char *slug)
     return NULL;
 }
 
+/* EmulatorJS can load more than one core for several systems. The first core
+   in platform_def is the system default; these are the extra choices the
+   player offers per game. Single-core systems have no entries. */
+typedef struct {
+    const char *slug;
+    const char *cores[4];
+} platform_extra_cores;
+
+static const platform_extra_cores extra_cores[] = {
+    {"psx", {"mednafen_psx_hw", NULL}},
+    {"nes", {"nestopia", NULL}},
+    {"n64", {"parallel_n64", NULL}},
+    {"nds", {"desmume", "desmume2015", NULL}},
+    {"arcade", {"fbalpha2012_cps1", "fbalpha2012_cps2", NULL}},
+    {"genesis", {"picodrive", NULL}},
+    {"sms", {"genesis_plus_gx", "picodrive", NULL}},
+    {"segacd", {"picodrive", NULL}},
+};
+
+#define EXTRA_CORE_COUNT (sizeof(extra_cores) / sizeof(extra_cores[0]))
+
+static const platform_extra_cores *extra_core_entry(const char *slug)
+{
+    if (!slug)
+        return NULL;
+    for (size_t i = 0; i < EXTRA_CORE_COUNT; ++i)
+        if (strcmp(extra_cores[i].slug, slug) == 0)
+            return &extra_cores[i];
+    return NULL;
+}
+
+size_t platform_extra_core_count(const char *slug)
+{
+    const platform_extra_cores *entry = extra_core_entry(slug);
+    if (!entry)
+        return 0;
+    size_t count = 0;
+    while (count < 4 && entry->cores[count])
+        ++count;
+    return count;
+}
+
+const char *platform_extra_core_at(const char *slug, size_t index)
+{
+    const platform_extra_cores *entry = extra_core_entry(slug);
+    if (!entry || index >= 4)
+        return NULL;
+    return entry->cores[index];
+}
+
+int platform_extra_core_valid(const char *slug, const char *core)
+{
+    if (!slug || !core || !*core)
+        return 0;
+    size_t count = platform_extra_core_count(slug);
+    for (size_t i = 0; i < count; ++i)
+        if (strcmp(platform_extra_core_at(slug, i), core) == 0)
+            return 1;
+    return 0;
+}
+
 int platform_valid(const char *slug)
 {
     if (!slug)

@@ -176,6 +176,30 @@
   -webkit-box-orient: vertical;
 }
 .side-summary-text p { margin: 5px 0 0; color: var(--dim); font-size: 11px; }
+.core-picker {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 9px;
+}
+.core-picker > span {
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.core-picker select {
+  height: 25px;
+  min-width: 0;
+  padding: 0 6px;
+  border: 1px solid var(--line-soft);
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 9.5px;
+}
 
 .side-heading {
   display: flex;

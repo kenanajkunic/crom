@@ -1238,7 +1238,9 @@ function artElement(game) {
       img.remove();
       art.classList.add('empty');
       art.prepend(placeholder(game));
+      scheduleGridJustify();
     }, { once: true });
+    img.addEventListener('load', scheduleGridJustify, { once: true });
     art.append(img);
   } else {
     art.classList.add('empty');
@@ -1356,6 +1358,86 @@ function renderGrid() {
   grid.append(fragment);
   renderEmptyState();
   renderLoadMore();
+  scheduleGridJustify();
+}
+
+/* ---------- justified grid ---------- */
+
+let gridJustifyFrame = 0;
+
+function scheduleGridJustify() {
+  if (gridJustifyFrame) cancelAnimationFrame(gridJustifyFrame);
+  gridJustifyFrame = requestAnimationFrame(() => {
+    gridJustifyFrame = 0;
+    justifyGrid();
+  });
+}
+
+function cardAspect(card) {
+  const img = card.querySelector('.art img');
+  if (img && img.naturalWidth > 0 && img.naturalHeight > 0)
+    return img.naturalWidth / img.naturalHeight;
+  return 0.75;
+}
+
+/* Scale every row so its covers fill the available width, the way Apple
+   Photos and similar galleries do. Rows keep a height close to the base
+   cover height, and the final row stays left-aligned at that height. */
+function justifyGrid() {
+  const grid = $('#grid');
+  if (!grid || state.view !== 'grid' || grid.classList.contains('hidden'))
+    return;
+  const cards = Array.from(grid.children).filter((node) =>
+    node.classList && node.classList.contains('card'));
+  if (!cards.length) return;
+
+  const styles = getComputedStyle(grid);
+  const padding = (parseFloat(styles.paddingLeft) || 0) +
+    (parseFloat(styles.paddingRight) || 0);
+  const width = grid.clientWidth - padding;
+  const gap = parseFloat(styles.columnGap) || 0;
+  const base = parseFloat(styles.getPropertyValue('--cover-h')) || 190;
+  if (width <= 0 || !base) return;
+
+  const items = cards.map((card) => ({ card, aspect: cardAspect(card) }));
+  const minHeight = base * 0.55;
+
+  const applyRow = (row, height) => {
+    for (const item of row) {
+      const cardWidth = Math.round(item.aspect * height * 100) / 100;
+      item.card.style.width = `${cardWidth}px`;
+      const art = item.card.querySelector('.art');
+      if (!art) continue;
+      art.style.width = `${cardWidth}px`;
+      art.style.height = `${Math.round(height * 100) / 100}px`;
+    }
+  };
+
+  let index = 0;
+  while (index < items.length) {
+    let sum = 0;
+    let bestCount = 0;
+    let bestHeight = base;
+    let bestDiff = Infinity;
+    for (let count = 1; index + count <= items.length; count++) {
+      sum += items[index + count - 1].aspect;
+      const usable = width - gap * (count - 1) - 1;
+      if (usable <= 0) break;
+      const height = usable / sum;
+      const diff = Math.abs(height - base);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestCount = count;
+        bestHeight = height;
+      }
+      if (height < minHeight) break;
+    }
+    if (!bestCount) bestCount = 1;
+    const isLast = index + bestCount >= items.length;
+    const height = isLast ? Math.min(base, bestHeight) : bestHeight;
+    applyRow(items.slice(index, index + bestCount), height);
+    index += bestCount;
+  }
 }
 
 /* ---------- home ---------- */
@@ -3697,4 +3779,5 @@ function bindEvents() {
 
 syncViewButtons();
 bindEvents();
+window.addEventListener('resize', scheduleGridJustify);
 loadAll();

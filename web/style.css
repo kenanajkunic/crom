@@ -1358,6 +1358,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .card {
   width: max-content;
   max-width: 280px;
+  flex: 0 0 auto;
   border: 0;
   padding: 0;
   border-radius: 0;

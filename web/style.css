@@ -1935,3 +1935,63 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   color: rgba(255, 255, 255, 0.92);
 }
 .card-meta { display: none; }
+
+/* ---------- apple controls ---------- */
+
+.topbar {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 1px 0 rgba(0, 0, 0, 0.35);
+  -webkit-backdrop-filter: blur(24px) saturate(175%);
+  backdrop-filter: blur(24px) saturate(175%);
+}
+
+.more-menu {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 18px 50px rgba(0, 0, 0, 0.5);
+}
+
+.top-nav #nav-main {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.065);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+.top-nav .nav-item {
+  transition: background 110ms ease-out, color 110ms ease-out, transform 110ms ease-out;
+}
+.top-nav .nav-item.active {
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+.top-nav .nav-item:active { transform: scale(0.96); }
+
+.view-toggle {
+  background: rgba(255, 255, 255, 0.04);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+.view-toggle button.active {
+  background: rgba(255, 255, 255, 0.17);
+  color: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+
+.btn,
+.icon-btn,
+.tile-card {
+  transition-property: background, border-color, color, opacity, transform;
+  transition-duration: 110ms;
+  transition-timing-function: ease-out;
+}
+.btn:active,
+.icon-btn:active,
+.tile-card:active { transform: scale(0.97); }
+
+:where(.btn, .icon-btn, .tile-card, .nav-item, .select-wrap select, .search-clear, .view-toggle button, .chip button, .chip-reset, .card-play):focus-visible {
+  outline: 2px solid rgba(217, 119, 87, 0.85);
+  outline-offset: 2px;
+}

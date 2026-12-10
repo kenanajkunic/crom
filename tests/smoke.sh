@@ -269,6 +269,16 @@ check_contains "favorite filter" "$filtered" '"total":1'
 filtered=$(curl -fsS "$BASE/api/games?q=zelda")
 check_contains "search filter" "$filtered" '"total":1'
 check_contains "search result" "$filtered" '"title":"Legend of Zelda, The"'
+filtered=$(curl -fsS "$BASE/api/games?q=snes")
+check_contains "search by system name" "$filtered" '"total":1'
+filtered=$(curl -fsS "$BASE/api/games?q=nintendo")
+check_contains "search by vendor" "$filtered" '"total":2'
+
+health=$(curl -fsS "$BASE/api/health")
+check_contains "health reports version" "$health" '"version":"'
+check_contains "health reports schema" "$health" '"schema":2'
+check_contains "health reports games" "$health" '"games":2'
+check_contains "health reports libraries" "$health" '"libraries":1'
 
 printf '==> input edge cases\n'
 check_status "unknown game id is 404" 404 \

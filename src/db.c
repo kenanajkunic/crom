@@ -838,14 +838,31 @@ static int append_filters(strbuf *where, struct binding *bindings,
         ++*binding_count;
     }
     if (query && *query) {
-        ADD_CONDITION("(instr(lower(g.title),lower(?))>0 OR "
-                      "instr(lower(g.filename),lower(?))>0)");
+        /* Titles and filenames plus any platform the text names, so
+           "gameboy" or "snes" behaves like the search box says it will. */
+        const char *slugs[24];
+        int slug_count = platform_slugs_for_query(query, slugs, 24);
+        strbuf condition;
+        sb_init(&condition);
+        sb_puts(&condition,
+                "(instr(lower(g.title),lower(?))>0 OR "
+                "instr(lower(g.filename),lower(?))>0");
+        for (int i = 0; i < slug_count; ++i)
+            sb_puts(&condition, " OR g.platform=?");
+        sb_putc(&condition, ')');
+        ADD_CONDITION(sb_cstr(&condition));
+        sb_free(&condition);
         bindings[*binding_count].is_integer = 0;
         bindings[*binding_count].text = query;
         ++*binding_count;
         bindings[*binding_count].is_integer = 0;
         bindings[*binding_count].text = query;
         ++*binding_count;
+        for (int i = 0; i < slug_count; ++i) {
+            bindings[*binding_count].is_integer = 0;
+            bindings[*binding_count].text = slugs[i];
+            ++*binding_count;
+        }
     }
     if (favorite) {
         ADD_CONDITION("COALESCE(u.favorite,0)=1");
@@ -885,7 +902,7 @@ int db_games_json(crom_db *database, const char *platform, const char *query,
 {
     strbuf where;
     sb_init(&where);
-    struct binding bindings[16];
+    struct binding bindings[40];
     int binding_count = 0;
     memset(bindings, 0, sizeof(bindings));
     append_filters(&where, bindings, &binding_count, platform, query, favorite,
@@ -1693,6 +1710,20 @@ int db_game_count(crom_db *database, long *count)
     *count = 0;
     if (sqlite3_step(statement) == SQLITE_ROW)
         *count = (long)sqlite3_column_int64(statement, 0);
+    sqlite3_finalize(statement);
+    return 0;
+}
+
+int db_last_scan(crom_db *database, long long *when)
+{
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db,
+                           "SELECT COALESCE(MAX(scanned_at),0) FROM libraries",
+                           -1, &statement, NULL) != SQLITE_OK)
+        return -1;
+    *when = 0;
+    if (sqlite3_step(statement) == SQLITE_ROW)
+        *when = sqlite3_column_int64(statement, 0);
     sqlite3_finalize(statement);
     return 0;
 }

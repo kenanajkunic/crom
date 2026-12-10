@@ -136,6 +136,7 @@ int db_set_save_core(crom_db *database, long game_id, const char *kind,
                      const char *filename, const char *core);
 int db_library_game_count(crom_db *database, long library_id, long *count);
 int db_game_count(crom_db *database, long *count);
+int db_last_scan(crom_db *database, long long *when);
 int db_schema_version(crom_db *database);
 int db_library_game_ids(crom_db *database, long library_id, long **ids,
                         size_t *count, char *error, size_t error_size);
@@ -174,6 +175,7 @@ int platform_extensions_json(strbuf *out, const char *slug);
 int platform_json_all(strbuf *out);
 size_t platform_total(void);
 const char *platform_slug_at(size_t index);
+int platform_slugs_for_query(const char *query, const char **out, int max);
 
 /* ---- utilities ------------------------------------------------------- */
 

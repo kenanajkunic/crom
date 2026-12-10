@@ -37,13 +37,13 @@ static const platform_def platforms[] = {
      "switch|nintendo switch"},
     {"gb", "Game Boy", "gb",
      ".gb",
-     "gb|game boy|gameboy"},
+     "gb|game boy|gameboy|nintendo"},
     {"gbc", "Game Boy Color", "gb",
      ".gbc",
-     "gbc|game boy color|gameboy color"},
+     "gbc|game boy color|gameboy color|nintendo"},
     {"gba", "Game Boy Advance", "gba",
      ".gba",
-     "gba|game boy advance|gameboy advance"},
+     "gba|game boy advance|gameboy advance|nintendo"},
     {"nds", "Nintendo DS", "nds",
      ".nds",
      "nds|nintendo ds|ds"},
@@ -52,7 +52,7 @@ static const platform_def platforms[] = {
      "3ds|nintendo 3ds|n3ds"},
     {"vb", "Virtual Boy", "vb",
      ".vb .vboy",
-     "virtual boy|vb"},
+     "virtual boy|vb|nintendo"},
     {"sms", "Sega Master System", "segaMS",
      ".sms",
      "master system|sega master system|sms"},
@@ -82,10 +82,10 @@ static const platform_def platforms[] = {
      "ps3|playstation 3|sony playstation 3"},
     {"psp", "PlayStation Portable", "psp",
      ".cso",
-     "psp|playstation portable"},
+     "psp|playstation portable|sony playstation portable|sony"},
     {"psvita", "PlayStation Vita", NULL,
      ".vpk",
-     "ps vita|psvita|vita"},
+     "ps vita|psvita|vita|sony playstation vita|sony"},
     {"xbox", "Microsoft Xbox", NULL,
      "",
      "xbox|microsoft xbox"},
@@ -202,6 +202,63 @@ static void normalize_name(const char *input, char *out, size_t capacity)
         }
     }
     out[used] = '\0';
+}
+
+/* Lowercase, drop every separator, keep only letters and digits, so
+   "Game Boy Advance", "game-boy advance" and "gameboyadvance" all agree. */
+static void compact_name(const char *input, char *out, size_t capacity)
+{
+    size_t used = 0;
+    for (const unsigned char *p = (const unsigned char *)input; *p; ++p) {
+        if (!isalnum(*p))
+            continue;
+        if (used + 1 < capacity)
+            out[used++] = (char)tolower(*p);
+    }
+    out[used] = '\0';
+}
+
+/* Slugs of the platforms a free-text query names, so search can answer
+   "gameboy" or "snes" the way the search box promises. */
+int platform_slugs_for_query(const char *query, const char **out, int max)
+{
+    if (!query || !*query || max <= 0)
+        return 0;
+    char needle[128];
+    compact_name(query, needle, sizeof(needle));
+    if (strlen(needle) < 2)
+        return 0;
+    int count = 0;
+    for (size_t i = 0; i < PLATFORM_COUNT; ++i) {
+        int match = strcmp(platforms[i].slug, needle) == 0;
+        if (!match) {
+            char compact[256];
+            compact_name(platforms[i].name, compact, sizeof(compact));
+            match = strstr(compact, needle) != NULL;
+        }
+        const char *at = platforms[i].aliases;
+        while (!match && at && *at) {
+            const char *end = strchr(at, '|');
+            if (!end)
+                end = at + strlen(at);
+            char alias[256];
+            size_t length = (size_t)(end - at);
+            if (length >= sizeof(alias))
+                length = sizeof(alias) - 1;
+            memcpy(alias, at, length);
+            alias[length] = '\0';
+            char compact[256];
+            compact_name(alias, compact, sizeof(compact));
+            match = strstr(compact, needle) != NULL;
+            at = *end ? end + 1 : end;
+        }
+        if (!match)
+            continue;
+        if (count < max)
+            out[count] = platforms[i].slug;
+        ++count;
+    }
+    return count > max ? max : count;
 }
 
 const char *platform_slug_for_dir(const char *dirname)

@@ -341,9 +341,9 @@ then writes a fresh file.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/health` | liveness probe |
+| GET | `/api/health` | liveness probe; adds game/library counts, last scan and database size for loopback or authenticated clients |
 | GET | `/api/config` | version, EmulatorJS/auth/write availability |
-| GET | `/api/games` | paged list; filters `platform`, `q`, `favorite`, `status`, `library`, `sort`, `limit` (max 10000), `offset` |
+| GET | `/api/games` | paged list; filters `platform`, `q` (titles, filenames and system names), `favorite`, `status`, `library`, `sort`, `limit` (max 10000), `offset` |
 | GET | `/api/games/<id>` | full game record, including saves |
 | GET | `/api/games/<id>/rom` | ROM download (supports range requests) |
 | GET | `/api/games/<id>/discs` | grouped multi-disc metadata for the player |
@@ -366,7 +366,7 @@ then writes a fresh file.
 | POST | `/api/games/<id>/user?favorite=1&status=playing&rating=4&notes=...` | update user data; `play=1` records a play, `seconds=N` adds play time |
 | POST | `/api/games/<id>/metadata?title=...&platform=...&release_date=...` | update metadata and write `gamelist.xml` |
 | POST | `/api/upload?platform=gb&filename=x.gb&library=1&overwrite=1` | upload a ROM (raw body) |
-| POST | `/api/scan` | rescan all libraries |
+| POST | `/api/scan` | rescan libraries (`?library=<id>` for one) |
 | GET/POST | `/api/libraries` | list libraries, or add one with `?name=...&path=...` |
 | DELETE | `/api/libraries/<id>` | remove a library |
 | POST | `/api/remove-library?id=<id>` | legacy remove endpoint |

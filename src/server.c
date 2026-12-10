@@ -1110,7 +1110,8 @@ static void *watch_libraries(void *unused)
         if (watch_sleep(watch_interval) != 0)
             break;
         ++watch_tick;
-        int changed = 0;
+        long changed[CROM_MAX_LIBRARIES];
+        size_t changed_count = 0;
         size_t count = 0;
         library_t *snapshot = library_snapshot(&count);
         if (!snapshot && count)
@@ -1128,34 +1129,39 @@ static void *watch_libraries(void *unused)
                 entry->valid = 1;
                 continue;
             }
+            int library_changed = 0;
             if (watched_dir_refresh(entry->root)) {
-                changed = 1;
-                continue;
-            }
-            /* Nothing was added or removed; still verify content changes
-               occasionally so an in-place edit is not missed forever. */
-            if (watch_tick - entry->deep_tick >= WATCH_DEEP_TICKS) {
+                library_changed = 1;
+            } else if (watch_tick - entry->deep_tick >= WATCH_DEEP_TICKS) {
+                /* Nothing was added or removed; still verify content changes
+                   occasionally so an in-place edit is not missed forever. */
                 entry->deep_tick = watch_tick;
                 unsigned long long signature = deep_signature(snapshot[i].path);
                 if (signature && signature != entry->signature) {
                     entry->signature = signature;
-                    changed = 1;
+                    library_changed = 1;
                 }
             }
+            if (library_changed && changed_count < CROM_MAX_LIBRARIES)
+                changed[changed_count++] = snapshot[i].id;
         }
         free(snapshot);
-        if (!changed)
+        if (!changed_count)
             continue;
-        long total = 0;
-        char error[512] = {0};
-        if (scan_libraries(0, &total, error, sizeof(error), 0) != 0)
-            fprintf(stderr, "crom: watcher scan failed: %s\n",
-                    error[0] ? error : "unknown error");
-        else {
-            fprintf(stderr, "crom: library change detected, indexed %ld games\n",
-                    total);
-            prune_orphans();
+        /* Rescan only the libraries that changed, not the whole collection. */
+        for (size_t i = 0; i < changed_count; ++i) {
+            long total = 0;
+            char error[512] = {0};
+            if (scan_libraries(changed[i], &total, error, sizeof(error), 0) != 0) {
+                fprintf(stderr, "crom: watcher scan failed: %s\n",
+                        error[0] ? error : "unknown error");
+            } else {
+                fprintf(stderr,
+                        "crom: library change detected, indexed %ld games\n",
+                        total);
+            }
         }
+        prune_orphans();
         watch_snapshot();
     }
     return NULL;
@@ -3996,15 +4002,40 @@ static enum request_kind upload_route_kind(const char *method, const char *url,
     return REQUEST_NORMAL;
 }
 
+static enum MHD_Result api_health(struct MHD_Connection *connection)
+{
+    strbuf body;
+    sb_init(&body);
+    sb_printf(&body,
+              "{\"ok\":true,\"name\":\"crom\",\"version\":\"%s\","
+              "\"schema\":%d",
+              CROM_VERSION, db_schema_version(&database));
+    /* Counts and sizes are only exposed to loopback clients or an
+       authenticated request, never to an anonymous remote one. */
+    if (writes_allowed(connection)) {
+        long games = 0;
+        long long last_scan = 0;
+        struct stat info;
+        long long bytes = 0;
+        db_game_count(&database, &games);
+        db_last_scan(&database, &last_scan);
+        if (stat(database.db_path, &info) == 0)
+            bytes = (long long)info.st_size;
+        sb_printf(&body, ",\"games\":%ld,\"libraries\":%zu,"
+                  "\"lastScan\":%lld,\"dbBytes\":%lld",
+                  games, library_total(), last_scan, bytes);
+    }
+    sb_putc(&body, '}');
+    enum MHD_Result result = send_json(connection, MHD_HTTP_OK, &body);
+    sb_free(&body);
+    return result;
+}
+
 static enum MHD_Result route_get(struct MHD_Connection *connection,
                                  const char *url)
 {
-    if (strcmp(url, "/api/health") == 0) {
-        static const char health[] = "{\"ok\":true,\"name\":\"crom\"}";
-        return send_buffer(connection, MHD_HTTP_OK,
-                           "application/json; charset=utf-8", health,
-                           sizeof(health) - 1);
-    }
+    if (strcmp(url, "/api/health") == 0)
+        return api_health(connection);
     if (strcmp(url, "/api/config") == 0)
         return api_config(connection);
     if (strcmp(url, "/api/bios") == 0)

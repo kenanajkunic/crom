@@ -1983,11 +1983,27 @@ function renderBulkBar() {
 
 /* ---------- detail drawer ---------- */
 
+/* Locking body was enough when the page scrollbar lived on the viewport; with
+   the root scroller it is not, and hiding it would pull the layout sideways.
+   Freeze the root instead and pad by the gutter that disappears, so nothing
+   moves when a drawer or modal opens. */
+function lockPageScroll(lock) {
+  const root = document.documentElement;
+  if (lock) {
+    const gutter = window.innerWidth - root.clientWidth;
+    root.style.overflow = 'hidden';
+    root.style.paddingRight = gutter > 0 ? `${gutter}px` : '';
+  } else {
+    root.style.overflow = '';
+    root.style.paddingRight = '';
+  }
+}
+
 function closeDetail() {
   $('#drawer').classList.add('hidden');
   $('#drawer').setAttribute('aria-hidden', 'true');
   $('#overlay').classList.add('hidden');
-  document.body.style.overflow = '';
+  lockPageScroll(false);
   state.detail = null;
 }
 
@@ -2000,7 +2016,7 @@ async function openDetail(id) {
     const drawer = $('#drawer');
     drawer.classList.remove('hidden');
     drawer.setAttribute('aria-hidden', 'false');
-    document.body.style.overflow = 'hidden';
+    lockPageScroll(true);
   } catch (error) {
     toast(error.message, 'error');
   }

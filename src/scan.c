@@ -49,10 +49,25 @@ typedef struct {
     sqlite3_stmt *statement;
     char root[CROM_PATH_MAX];
     gamelist_table entries;
+    game_t *collected;
+    size_t collected_count;
+    size_t collected_capacity;
     long games;
     int failed;
     char error[512];
 } scan_context;
+
+/* Release the games collected during the walk. */
+static void scanned_games_free(scan_context *context)
+{
+    for (size_t i = 0; i < context->collected_count; ++i) {
+        game_free(&context->collected[i]);
+    }
+    free(context->collected);
+    context->collected = NULL;
+    context->collected_count = 0;
+    context->collected_capacity = 0;
+}
 
 static uint64_t hash_text(const char *text)
 {
@@ -1303,16 +1318,25 @@ static void process_file(scan_context *context, const char *absolute,
         game_free(&game);
         return;
     }
-    if (db_write_game(context->statement, context->library_id,
-                      context->scan_id, &game) != 0) {
-        context->failed = 1;
-        snprintf(context->error, sizeof(context->error),
-                 "cannot index %s: %s", relative, sqlite3_errmsg(context->database->db));
-        game_free(&game);
-        return;
+    /* Keep the scanned game in memory. The database is only touched once the
+       whole tree has been walked, so a long scan never holds the write lock
+       while the library is in use. */
+    if (context->collected_count == context->collected_capacity) {
+        size_t capacity = context->collected_capacity
+            ? context->collected_capacity * 2
+            : 256;
+        game_t *grown = realloc(context->collected,
+                                capacity * sizeof(*grown));
+        if (!grown) {
+            context->failed = 1;
+            snprintf(context->error, sizeof(context->error), "out of memory");
+            game_free(&game);
+            return;
+        }
+        context->collected = grown;
+        context->collected_capacity = capacity;
     }
-    ++context->games;
-    game_free(&game);
+    context->collected[context->collected_count++] = game;
 }
 
 static void scan_directory(scan_context *context, const char *absolute,
@@ -1416,9 +1440,6 @@ int scan_library(crom_db *database, long library_id, const char *root,
     context.database = database;
     context.library_id = library_id;
     snprintf(context.root, sizeof(context.root), "%s", canonical);
-    if (db_begin_scan(database, library_id, &context.scan_id,
-                      &context.statement, error, error_size) != 0)
-        return -1;
 
     const char *base = strrchr(canonical, '/');
     base = base ? base + 1 : canonical;
@@ -1429,10 +1450,35 @@ int scan_library(crom_db *database, long library_id, const char *root,
         if (error && error_size)
             snprintf(error, error_size, "%s",
                      context.error[0] ? context.error : "scan failed");
-        db_abort_scan(database, context.statement);
+        scanned_games_free(&context);
         table_free(&context.entries);
         return -1;
     }
+
+    /* Write the collected games in one short transaction. Holding the write
+       lock only for the inserts lets favorites, notes and saves keep working
+       during a long walk. */
+    if (db_begin_scan(database, library_id, &context.scan_id,
+                      &context.statement, error, error_size) != 0) {
+        scanned_games_free(&context);
+        table_free(&context.entries);
+        return -1;
+    }
+    for (size_t i = 0; i < context.collected_count; ++i) {
+        const game_t *game = &context.collected[i];
+        if (db_write_game(context.statement, library_id, context.scan_id,
+                          game) != 0) {
+            if (error && error_size)
+                snprintf(error, error_size, "cannot index %s: %s", game->path,
+                         sqlite3_errmsg(database->db));
+            db_abort_scan(database, context.statement);
+            scanned_games_free(&context);
+            table_free(&context.entries);
+            return -1;
+        }
+        ++context.games;
+    }
+    scanned_games_free(&context);
     if (db_end_scan(database, context.statement, library_id, context.scan_id,
                     error, error_size) != 0) {
         table_free(&context.entries);

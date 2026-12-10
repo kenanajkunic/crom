@@ -525,6 +525,36 @@ detail=$(curl -fsS "$BASE/api/games/1")
 check_contains "metadata survives rescan" "$detail" '"rating":9.5'
 check_contains "uploaded art survives rescan" "$detail" '"box":true'
 
+printf '==> concurrency\n'
+# User writes issued while a scan runs must land in the database. The scanner
+# uses its own connection so an aborted scan cannot roll them back.
+scan_code=0
+curl -sS -o /dev/null -X POST "$BASE/api/scan" &
+scan_job=$!
+write_code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+    "$BASE/api/games/1/user?favorite=1&status=completed&notes=concurrent" \
+    2>/dev/null) || scan_code=1
+wait "$scan_job" || scan_code=1
+check_status "concurrent user write accepted" 200 "$write_code"
+check_status "concurrent scan completed" 0 "$scan_code"
+detail=$(curl -fsS "$BASE/api/games/1")
+check_contains "concurrent favorite kept" "$detail" '"favorite":true'
+check_contains "concurrent status kept" "$detail" '"status":"completed"'
+check_contains "concurrent notes kept" "$detail" '"notes":"concurrent"'
+
+# Repeated scans must reuse the scanner connection without leaking or
+# wedging the database.
+scan_ok=1
+for _ in 1 2 3; do
+    curl -fsS -X POST "$BASE/api/scan" >/dev/null || scan_ok=0
+done
+check_status "repeated scans complete" 1 "$scan_ok"
+detail=$(curl -fsS "$BASE/api/games/1")
+check_contains "user data survives repeated scans" "$detail" \
+    '"notes":"concurrent"'
+curl -fsS -X POST "$BASE/api/games/1/user?favorite=0&status=unplayed&notes=" \
+    >/dev/null
+
 printf '==> BIOS\n'
 printf 'CUEDATA' | curl -fsS -X POST --data-binary @- \
     "$BASE/api/upload?platform=psx&filename=BIOS%20Test.cue" >/dev/null

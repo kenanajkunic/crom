@@ -164,6 +164,34 @@ int db_open(crom_db *database, char *error, size_t error_size)
         return -1;
     }
     sqlite3_free(message);
+    message = NULL;
+    /* The scanner gets its own connection so its long write transaction
+       stays isolated from request writes. WAL is already enabled on the
+       database file; foreign keys must be re-enabled per connection. */
+    result = sqlite3_open_v2(database->db_path, &database->scan_db,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
+        NULL);
+    if (result != SQLITE_OK) {
+        if (error && error_size)
+            snprintf(error, error_size, "cannot open scan database: %s",
+                     database->scan_db
+                         ? sqlite3_errmsg(database->scan_db)
+                         : sqlite3_errstr(result));
+        db_close(database);
+        return -1;
+    }
+    sqlite3_busy_timeout(database->scan_db, 10000);
+    if (sqlite3_exec(database->scan_db,
+                     "PRAGMA foreign_keys=ON;PRAGMA synchronous=NORMAL;",
+                     NULL, NULL, &message) != SQLITE_OK) {
+        if (error && error_size)
+            snprintf(error, error_size, "cannot configure scan database: %s",
+                     message ? message : sqlite3_errmsg(database->scan_db));
+        sqlite3_free(message);
+        db_close(database);
+        return -1;
+    }
+    sqlite3_free(message);
     return 0;
 }
 
@@ -172,6 +200,10 @@ void db_close(crom_db *database)
     if (database->db) {
         sqlite3_close(database->db);
         database->db = NULL;
+    }
+    if (database->scan_db) {
+        sqlite3_close(database->scan_db);
+        database->scan_db = NULL;
     }
 }
 
@@ -275,6 +307,25 @@ int db_remove_library(crom_db *database, long id)
     return result == SQLITE_DONE ? 0 : -1;
 }
 
+static const char *scan_upsert_sql =
+    "INSERT INTO games(library_id,platform,path,filename,title,sort_title,"
+    "region,revision,disc,year,size,mtime,box_art,screenshot,marquee,"
+    "fanart,video,description,developer,publisher,genre,players,"
+    "release_date,rating,scan_id)"
+    " VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,"
+    "?17,?18,?19,?20,?21,?22,?23,?24,?25)"
+    " ON CONFLICT(library_id,path) DO UPDATE SET"
+    " platform=excluded.platform,filename=excluded.filename,"
+    " title=excluded.title,sort_title=excluded.sort_title,"
+    " region=excluded.region,revision=excluded.revision,disc=excluded.disc,"
+    " year=excluded.year,size=excluded.size,mtime=excluded.mtime,"
+    " box_art=excluded.box_art,screenshot=excluded.screenshot,"
+    " marquee=excluded.marquee,fanart=excluded.fanart,video=excluded.video,"
+    " description=excluded.description,developer=excluded.developer,"
+    " publisher=excluded.publisher,genre=excluded.genre,"
+    " players=excluded.players,release_date=excluded.release_date,"
+    " rating=excluded.rating,scan_id=excluded.scan_id";
+
 int db_begin_scan(crom_db *database, long library_id, long *scan_id,
                   sqlite3_stmt **statement, char *error, size_t error_size)
 {
@@ -315,25 +366,7 @@ int db_begin_scan(crom_db *database, long library_id, long *scan_id,
         sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);
         return -1;
     }
-    const char *sql =
-        "INSERT INTO games(library_id,platform,path,filename,title,sort_title,"
-        "region,revision,disc,year,size,mtime,box_art,screenshot,marquee,"
-        "fanart,video,description,developer,publisher,genre,players,"
-        "release_date,rating,scan_id)"
-        " VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,"
-        "?17,?18,?19,?20,?21,?22,?23,?24,?25)"
-        " ON CONFLICT(library_id,path) DO UPDATE SET"
-        " platform=excluded.platform,filename=excluded.filename,"
-        " title=excluded.title,sort_title=excluded.sort_title,"
-        " region=excluded.region,revision=excluded.revision,disc=excluded.disc,"
-        " year=excluded.year,size=excluded.size,mtime=excluded.mtime,"
-        " box_art=excluded.box_art,screenshot=excluded.screenshot,"
-        " marquee=excluded.marquee,fanart=excluded.fanart,video=excluded.video,"
-        " description=excluded.description,developer=excluded.developer,"
-        " publisher=excluded.publisher,genre=excluded.genre,"
-        " players=excluded.players,release_date=excluded.release_date,"
-        " rating=excluded.rating,scan_id=excluded.scan_id";
-    if (sqlite3_prepare_v2(database->db, sql, -1, statement, NULL) !=
+    if (sqlite3_prepare_v2(database->db, scan_upsert_sql, -1, statement, NULL) !=
         SQLITE_OK) {
         set_db_error(error, error_size, database->db, "cannot prepare scan");
         sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);

@@ -77,6 +77,10 @@ void game_free(game_t *game);
 
 typedef struct {
     sqlite3 *db;
+    /* Dedicated connection for the scanner. Keeping its long write
+       transaction off the request connection means an aborted scan cannot
+       roll back a user's concurrent update. */
+    sqlite3 *scan_db;
     char state_dir[CROM_PATH_MAX];
     char config_dir[CROM_PATH_MAX];
     char db_path[CROM_PATH_MAX];

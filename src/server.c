@@ -28,6 +28,10 @@
 static crom_db database;
 static library_t libraries[CROM_MAX_LIBRARIES];
 static size_t library_count;
+/* Guards libraries[]/library_count. Request threads add and remove libraries
+   while the watcher and scanner read them, so entries are copied out under
+   this lock instead of handing out pointers into the array. */
+static pthread_mutex_t library_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char web_root[CROM_PATH_MAX];
 static char web_root_canonical[CROM_PATH_MAX];
 static pthread_mutex_t scan_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -224,12 +228,58 @@ static int valid_save_filename(const char *filename)
            strcmp(filename, "..") != 0;
 }
 
-static library_t *library_by_id(long id)
+/* Copy a library entry out of the guarded list. Returns 0 when it is gone. */
+static int library_copy(long id, library_t *out)
 {
-    for (size_t i = 0; i < library_count; ++i)
-        if (libraries[i].id == id)
-            return &libraries[i];
-    return NULL;
+    int found = 0;
+    pthread_mutex_lock(&library_mutex);
+    for (size_t i = 0; i < library_count; ++i) {
+        if (libraries[i].id == id) {
+            if (out)
+                *out = libraries[i];
+            found = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&library_mutex);
+    return found;
+}
+
+/* Copy the library when exactly one is configured. */
+static int library_only(library_t *out)
+{
+    int found = 0;
+    pthread_mutex_lock(&library_mutex);
+    if (library_count == 1) {
+        if (out)
+            *out = libraries[0];
+        found = 1;
+    }
+    pthread_mutex_unlock(&library_mutex);
+    return found;
+}
+
+static size_t library_total(void)
+{
+    size_t total;
+    pthread_mutex_lock(&library_mutex);
+    total = library_count;
+    pthread_mutex_unlock(&library_mutex);
+    return total;
+}
+
+/* Snapshot the whole list so a long scan never reads a mutating array.
+   Returns NULL with *count > 0 on allocation failure. */
+static library_t *library_snapshot(size_t *count)
+{
+    pthread_mutex_lock(&library_mutex);
+    size_t total = library_count;
+    library_t *copy = total ? malloc(total * sizeof(*copy)) : NULL;
+    if (copy)
+        memcpy(copy, libraries, total * sizeof(*copy));
+    pthread_mutex_unlock(&library_mutex);
+    *count = total;
+    return copy;
 }
 
 /* ---- BIOS files ------------------------------------------------------ */
@@ -297,12 +347,12 @@ static int bios_find_path(library_t *library, const char *slug, char *out,
     return 2;
 }
 
-static library_t *bios_library(struct MHD_Connection *connection)
+static int bios_library(struct MHD_Connection *connection, library_t *out)
 {
     long library_id = query_long(connection, "library", 0);
     if (library_id)
-        return library_by_id(library_id);
-    return library_count == 1 ? &libraries[0] : NULL;
+        return library_copy(library_id, out);
+    return library_only(out);
 }
 
 static int peer_is_loopback(struct MHD_Connection *connection)
@@ -782,7 +832,11 @@ static int scan_one_library(library_t *library, long *games, char *error,
                             size_t error_size)
 {
     pthread_mutex_lock(&scan_mutex);
-    int result = scan_library(&database, library->id, library->path, games,
+    /* Scan on the dedicated connection so a failed scan cannot roll back a
+       write happening on the request connection. */
+    crom_db view = database;
+    view.db = database.scan_db;
+    int result = scan_library(&view, library->id, library->path, games,
                               error, error_size);
     pthread_mutex_unlock(&scan_mutex);
     return result;
@@ -794,23 +848,31 @@ static int scan_libraries(long only_id, long *total, char *error,
     long sum = 0;
     int failed = 0;
     char last_error[512] = {0};
-    for (size_t i = 0; i < library_count; ++i) {
-        if (only_id > 0 && libraries[i].id != only_id)
+    size_t count = 0;
+    library_t *snapshot = library_snapshot(&count);
+    if (count && !snapshot) {
+        if (error && error_size)
+            snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (only_id > 0 && snapshot[i].id != only_id)
             continue;
         long games = 0;
         char message[512] = {0};
-        if (scan_one_library(&libraries[i], &games, message,
+        if (scan_one_library(&snapshot[i], &games, message,
                              sizeof(message)) != 0) {
             failed = 1;
             snprintf(last_error, sizeof(last_error), "%s", message);
-            fprintf(stderr, "crom: scan failed for %s: %s\n", libraries[i].name,
+            fprintf(stderr, "crom: scan failed for %s: %s\n", snapshot[i].name,
                     message);
             continue;
         }
         sum += games;
         if (verbose)
-            fprintf(stderr, "crom: %s: %ld games\n", libraries[i].name, games);
+            fprintf(stderr, "crom: %s: %ld games\n", snapshot[i].name, games);
     }
+    free(snapshot);
     if (total)
         *total = sum;
     if (failed) {
@@ -861,25 +923,27 @@ static int watch_sleep(unsigned seconds)
 
 static int library_id_exists(long id)
 {
-    for (size_t i = 0; i < library_count; ++i)
-        if (libraries[i].id == id)
-            return 1;
-    return 0;
+    return library_copy(id, NULL);
 }
 
 static void watch_snapshot(void)
 {
-    for (size_t i = 0; i < library_count; ++i) {
+    size_t count = 0;
+    library_t *snapshot = library_snapshot(&count);
+    if (!snapshot && count)
+        return;
+    for (size_t i = 0; i < count; ++i) {
         unsigned long long signature = 0;
-        if (scan_library_signature(libraries[i].path, &signature) != 0)
+        if (scan_library_signature(snapshot[i].path, &signature) != 0)
             continue;
-        watch_entry *entry = watch_entry_for(libraries[i].id);
+        watch_entry *entry = watch_entry_for(snapshot[i].id);
         if (entry) {
-            entry->id = libraries[i].id;
+            entry->id = snapshot[i].id;
             entry->signature = signature;
             entry->valid = 1;
         }
     }
+    free(snapshot);
     for (size_t i = 0; i < CROM_MAX_LIBRARIES; ++i)
         if (watch_entries[i].valid &&
             !library_id_exists(watch_entries[i].id))
@@ -894,21 +958,26 @@ static void *watch_libraries(void *unused)
         if (watch_sleep(watch_interval) != 0)
             break;
         int changed = 0;
-        for (size_t i = 0; i < library_count; ++i) {
+        size_t count = 0;
+        library_t *snapshot = library_snapshot(&count);
+        if (!snapshot && count)
+            continue;
+        for (size_t i = 0; i < count; ++i) {
             unsigned long long signature = 0;
-            if (scan_library_signature(libraries[i].path, &signature) != 0)
+            if (scan_library_signature(snapshot[i].path, &signature) != 0)
                 continue;
-            watch_entry *entry = watch_entry_for(libraries[i].id);
+            watch_entry *entry = watch_entry_for(snapshot[i].id);
             if (!entry)
                 break;
             if (!entry->valid) {
-                entry->id = libraries[i].id;
+                entry->id = snapshot[i].id;
                 entry->signature = signature;
                 entry->valid = 1;
             } else if (entry->signature != signature) {
                 changed = 1;
             }
         }
+        free(snapshot);
         if (!changed)
             continue;
         long total = 0;
@@ -1622,7 +1691,10 @@ static int ensure_multi_disc(const game_t *primary, const long *ids,
                              size_t count, char *out, size_t capacity,
                              char *error, size_t error_size)
 {
-    library_t *library = library_by_id(primary->library_id);
+    library_t library_entry;
+    library_t *library =
+        library_copy(primary->library_id, &library_entry) ? &library_entry
+                                                          : NULL;
     if (!library) {
         if (error)
             snprintf(error, error_size, "library not found");
@@ -1839,7 +1911,9 @@ static enum MHD_Result api_game_file(struct MHD_Connection *connection, long id,
         game_free(&game);
         return send_error(connection, MHD_HTTP_NOT_FOUND, "file not available");
     }
-    library_t *library = library_by_id(game.library_id);
+    library_t library_entry;
+    library_t *library =
+        library_copy(game.library_id, &library_entry) ? &library_entry : NULL;
     if (!library) {
         game_free(&game);
         return send_error(connection, MHD_HTTP_NOT_FOUND, "library not found");
@@ -1910,9 +1984,12 @@ static enum MHD_Result api_game_file(struct MHD_Connection *connection, long id,
 
 static enum MHD_Result api_bios_list(struct MHD_Connection *connection)
 {
-    if (!library_count)
+    if (!library_total())
         return send_error(connection, MHD_HTTP_NOT_FOUND, "no libraries");
-    library_t *library = bios_library(connection);
+    library_t library_entry;
+    library_t *library = bios_library(connection, &library_entry)
+                             ? &library_entry
+                             : NULL;
     if (!library) {
         return send_error(connection, MHD_HTTP_BAD_REQUEST,
                           "library is ambiguous; choose one");
@@ -1968,7 +2045,9 @@ static enum MHD_Result api_game_bios(struct MHD_Connection *connection,
         return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                           error[0] ? error : "cannot read game");
     }
-    library_t *library = library_by_id(game.library_id);
+    library_t library_entry;
+    library_t *library =
+        library_copy(game.library_id, &library_entry) ? &library_entry : NULL;
     char path[CROM_PATH_MAX];
     const char *name = NULL;
     int found = library
@@ -1999,8 +2078,10 @@ static enum MHD_Result api_bios_delete(struct MHD_Connection *connection)
     if (!spec)
         return send_error(connection, MHD_HTTP_BAD_REQUEST,
                           "this platform does not use a BIOS file");
-    library_t *library = bios_library(connection);
-    if (!library && library_count > 1)
+    library_t library_entry;
+    int have_library = bios_library(connection, &library_entry);
+    library_t *library = have_library ? &library_entry : NULL;
+    if (!library && library_total() > 1)
         return send_error(connection, MHD_HTTP_BAD_REQUEST,
                           "library is ambiguous; choose one");
     char path[CROM_PATH_MAX];
@@ -2231,7 +2312,9 @@ static enum MHD_Result api_update_metadata(struct MHD_Connection *connection,
     free(game.sort_title);
     game.sort_title = sort;
 
-    library_t *library = library_by_id(game.library_id);
+    library_t library_entry;
+    library_t *library =
+        library_copy(game.library_id, &library_entry) ? &library_entry : NULL;
     /* Keep a concurrent scan from reading the old gamelist and overwriting
        the database with stale metadata. */
     pthread_mutex_lock(&scan_mutex);
@@ -2719,8 +2802,10 @@ static int save_libraries_config(char *error, size_t error_size)
     strbuf contents;
     sb_init(&contents);
     sb_puts(&contents, "# crom libraries: name<TAB>path\n");
+    pthread_mutex_lock(&library_mutex);
     for (size_t i = 0; i < library_count; ++i)
         sb_printf(&contents, "%s\t%s\n", libraries[i].name, libraries[i].path);
+    pthread_mutex_unlock(&library_mutex);
     char path[CROM_PATH_MAX];
     if (config_path(path, sizeof(path)) != 0 ||
         write_file_atomic(path, sb_cstr(&contents), contents.len) != 0) {
@@ -2736,25 +2821,71 @@ static int save_libraries_config(char *error, size_t error_size)
 static int add_library_memory(long id, const char *name, const char *path,
                               char *error, size_t error_size)
 {
-    for (size_t i = 0; i < library_count; ++i) {
-        if (libraries[i].id == id)
-            return 0;
-        if (strcmp(libraries[i].name, name) == 0) {
+    int result = 0;
+    pthread_mutex_lock(&library_mutex);
+    size_t index = 0;
+    while (index < library_count && libraries[index].id != id)
+        ++index;
+    if (index < library_count) {
+        /* Same id: make sure the cached name and path follow the database. */
+        snprintf(libraries[index].name, sizeof(libraries[index].name), "%s",
+                 name);
+        snprintf(libraries[index].path, sizeof(libraries[index].path), "%s",
+                 path);
+    } else {
+        for (size_t i = 0; i < library_count; ++i) {
+            if (strcmp(libraries[i].name, name) == 0) {
+                if (error && error_size)
+                    snprintf(error, error_size, "library name already exists");
+                result = -1;
+                break;
+            }
+        }
+        if (result == 0 && library_count >= CROM_MAX_LIBRARIES) {
             if (error && error_size)
-                snprintf(error, error_size, "library name already exists");
-            return -1;
+                snprintf(error, error_size, "too many libraries");
+            result = -1;
+        }
+        if (result == 0) {
+            library_t *library = &libraries[library_count++];
+            library->id = id;
+            snprintf(library->name, sizeof(library->name), "%s", name);
+            snprintf(library->path, sizeof(library->path), "%s", path);
         }
     }
-    if (library_count >= CROM_MAX_LIBRARIES) {
-        if (error && error_size)
-            snprintf(error, error_size, "too many libraries");
-        return -1;
+    pthread_mutex_unlock(&library_mutex);
+    return result;
+}
+
+/* Check the in-memory list before the database is touched, so a duplicate
+   name or a full list cannot leave an orphan library row behind. A library
+   already known by its path may be renamed, so it is always allowed. */
+static int library_can_add(const char *name, const char *path, char *error,
+                           size_t error_size)
+{
+    int result = 1;
+    int known = 0;
+    pthread_mutex_lock(&library_mutex);
+    for (size_t i = 0; i < library_count; ++i)
+        if (strcmp(libraries[i].path, path) == 0)
+            known = 1;
+    if (!known) {
+        for (size_t i = 0; i < library_count; ++i) {
+            if (strcmp(libraries[i].name, name) == 0) {
+                if (error && error_size)
+                    snprintf(error, error_size, "library name already exists");
+                result = 0;
+                break;
+            }
+        }
+        if (result && library_count >= CROM_MAX_LIBRARIES) {
+            if (error && error_size)
+                snprintf(error, error_size, "too many libraries");
+            result = 0;
+        }
     }
-    library_t *library = &libraries[library_count++];
-    library->id = id;
-    snprintf(library->name, sizeof(library->name), "%s", name);
-    snprintf(library->path, sizeof(library->path), "%s", path);
-    return 0;
+    pthread_mutex_unlock(&library_mutex);
+    return result;
 }
 
 static int add_library(const char *name, const char *path, int persist,
@@ -2779,6 +2910,8 @@ static int add_library(const char *name, const char *path, int persist,
     }
     long id = 0;
     int created = 0;
+    if (!library_can_add(name, canonical, error, error_size))
+        return -1;
     if (db_sync_library(&database, name, canonical, &id, &created, error,
                         error_size) != 0)
         return -1;
@@ -2787,11 +2920,13 @@ static int add_library(const char *name, const char *path, int persist,
     if (persist && save_libraries_config(error, error_size) != 0)
         fprintf(stderr, "crom: %s\n", error ? error : "cannot save libraries");
     if (scan_now) {
-        library_t *library = library_by_id(id);
+        library_t library_entry;
+        int have_library = library_copy(id, &library_entry);
         long games = 0;
         char message[512] = {0};
-        if (library && scan_one_library(library, &games, message,
-                                        sizeof(message)) != 0)
+        if (have_library &&
+            scan_one_library(&library_entry, &games, message,
+                             sizeof(message)) != 0)
             fprintf(stderr, "crom: initial scan failed: %s\n", message);
     }
     return 0;
@@ -2848,16 +2983,26 @@ static enum MHD_Result api_remove_library(struct MHD_Connection *connection,
                                           long id)
 {
     size_t index = 0;
-    while (index < library_count && libraries[index].id != id)
-        ++index;
-    if (index == library_count)
+    int found = 0;
+    pthread_mutex_lock(&library_mutex);
+    for (size_t i = 0; i < library_count; ++i) {
+        if (libraries[i].id == id) {
+            index = i;
+            found = 1;
+            break;
+        }
+    }
+    if (!found) {
+        pthread_mutex_unlock(&library_mutex);
         return send_error(connection, MHD_HTTP_NOT_FOUND, "library not found");
-    if (db_remove_library(&database, id) != 0)
-        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
-                          "cannot remove library");
+    }
     for (size_t i = index + 1; i < library_count; ++i)
         libraries[i - 1] = libraries[i];
     --library_count;
+    pthread_mutex_unlock(&library_mutex);
+    if (db_remove_library(&database, id) != 0)
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          "cannot remove library");
     char error[512] = {0};
     if (save_libraries_config(error, sizeof(error)) != 0)
         fprintf(stderr, "crom: %s\n", error);
@@ -2992,9 +3137,11 @@ static enum MHD_Result begin_bios_upload(struct MHD_Connection *connection,
         return send_error(connection, MHD_HTTP_BAD_REQUEST, message);
     }
     long library_id = query_long(connection, "library", 0);
-    library_t *library = library_id ? library_by_id(library_id) : NULL;
-    if (!library && library_count == 1)
-        library = &libraries[0];
+    library_t library_entry;
+    library_t *library = NULL;
+    if (library_id ? library_copy(library_id, &library_entry)
+                   : library_only(&library_entry))
+        library = &library_entry;
     if (!library)
         return send_error(connection, MHD_HTTP_BAD_REQUEST,
                           "library is ambiguous; choose one");
@@ -3057,10 +3204,11 @@ static enum MHD_Result begin_rom_upload(struct MHD_Connection *connection,
         return send_error(connection, MHD_HTTP_BAD_REQUEST,
                           "a filename is required");
     long library_id = query_long(connection, "library", 0);
-    library_t *library = library_id ? library_by_id(library_id) : NULL;
-    if (!library && library_count == 1) {
-        library = &libraries[0];
-    }
+    library_t library_entry;
+    library_t *library = NULL;
+    if (library_id ? library_copy(library_id, &library_entry)
+                   : library_only(&library_entry))
+        library = &library_entry;
     if (!library)
         return send_error(connection, MHD_HTTP_BAD_REQUEST,
                           "library is ambiguous; choose one");
@@ -3235,7 +3383,9 @@ static enum MHD_Result begin_art_upload(struct MHD_Connection *connection,
         return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                           error[0] ? error : "cannot read game");
     }
-    library_t *library = library_by_id(game.library_id);
+    library_t library_entry;
+    library_t *library =
+        library_copy(game.library_id, &library_entry) ? &library_entry : NULL;
     if (!library) {
         game_free(&game);
         return send_error(connection, MHD_HTTP_NOT_FOUND, "library not found");
@@ -3386,12 +3536,14 @@ static enum MHD_Result finish_upload(struct MHD_Connection *connection,
             return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                               "cannot finish upload");
         }
-        library_t *library = library_by_id(state->library_id);
+        library_t library_entry;
+        int have_library = library_copy(state->library_id, &library_entry);
         long games = 0;
         char error[512] = {0};
         int scanned = 0;
-        if (library &&
-            scan_one_library(library, &games, error, sizeof(error)) == 0)
+        if (have_library &&
+            scan_one_library(&library_entry, &games, error, sizeof(error)) ==
+                0)
             scanned = 1;
         strbuf body;
         sb_init(&body);
@@ -3449,7 +3601,9 @@ static enum MHD_Result finish_upload(struct MHD_Connection *connection,
             return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                               "out of memory");
         }
-        library_t *library = library_by_id(game.library_id);
+        library_t library_entry;
+    library_t *library =
+        library_copy(game.library_id, &library_entry) ? &library_entry : NULL;
         pthread_mutex_lock(&scan_mutex);
         result = db_update_metadata(&database, state->game_id, &game, error,
                                     sizeof(error));

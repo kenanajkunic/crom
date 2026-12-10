@@ -724,7 +724,19 @@ function bindUpload() {
   });
 }
 
-/* ---------- lifecycle ---------- */
+/* ---------- life cycle ---------- */
+
+function setSavesSheet(open) {
+  const side = $('#play-side');
+  const backdrop = $('#saves-backdrop');
+  const toggle = $('#saves-toggle');
+  side.classList.toggle('open', open);
+  backdrop.classList.toggle('open', open);
+  toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  document.body.classList.toggle('sheet-open', open);
+}
+
+/* ---------- play time ---------- */
 
 function playTick(force) {
   if (!status.playStarted) return;
@@ -764,6 +776,17 @@ function bindEvents() {
   $('#autosave').addEventListener('change', (event) => {
     if (event.target.checked) toast('Autosave enabled');
     else toast('Autosave disabled');
+  });
+  $('#saves-toggle').addEventListener('click', () =>
+    setSavesSheet(!$('#play-side').classList.contains('open')));
+  $('#saves-close').addEventListener('click', () => setSavesSheet(false));
+  $('#saves-backdrop').addEventListener('click', () => setSavesSheet(false));
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && $('#play-side').classList.contains('open'))
+      setSavesSheet(false);
+  });
+  window.addEventListener('resize', () => {
+    if (window.innerWidth > 900) setSavesSheet(false);
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {

@@ -20,6 +20,11 @@
       <p id="game-sub"></p>
     </div>
     <div class="play-actions">
+      <button class="btn saves-toggle" id="saves-toggle" type="button"
+              aria-expanded="false" aria-controls="play-side" aria-label="Saves and states">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l3 3v15H5z"/><path d="M8 3v6h8V3M8 21v-7h8v7"/></svg>
+        <span>Saves</span>
+      </button>
       <a class="btn" id="download-rom" href="#" download>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m0 0 5-5m-5 5-5-5M4 20h16"/></svg>
         <span>Download</span>
@@ -50,7 +55,11 @@
       </div>
     </section>
 
-    <aside class="play-side">
+    <aside class="play-side" id="play-side">
+      <div class="side-sheet-head">
+        <span>Saves &amp; states</span>
+        <button class="icon-btn" id="saves-close" type="button" aria-label="Close saves">×</button>
+      </div>
       <div class="side-card game-summary">
         <div class="side-cover" id="side-cover"></div>
         <div class="side-summary-text">
@@ -101,6 +110,7 @@
     </aside>
   </main>
 
+  <div class="saves-backdrop" id="saves-backdrop"></div>
   <div class="toasts" id="toasts" aria-live="polite"></div>
   <script src="/play.js"></script>
 </body>

@@ -55,6 +55,9 @@
 .play-actions { display: flex; align-items: center; gap: 8px; }
 .play-actions .btn { height: 38px; font-size: 12px; }
 .play-actions .btn svg { width: 16px; height: 16px; }
+.saves-toggle,
+.side-sheet-head,
+.saves-backdrop { display: none; }
 
 .play-layout {
   flex: 1;
@@ -350,4 +353,121 @@
   .play-layout { padding: 12px; }
   .stage-frame { min-height: 240px; }
   .stage-message { padding: 18px; }
+}
+
+/* Phone layout: the emulator fills the viewport and the sidebar becomes a
+   slide-up sheet. Kept after the other breakpoints so it can override them. */
+@media (max-width: 900px) {
+  .play-page {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  .play-bar {
+    flex-shrink: 0;
+    flex-wrap: nowrap;
+    gap: 8px;
+    padding: calc(8px + env(safe-area-inset-top)) 10px 8px;
+  }
+  .play-heading { order: 0; flex: 1 1 auto; min-width: 0; }
+  .play-heading h1 { font-size: 15px; }
+  .play-heading p { display: none; }
+  .play-back {
+    width: 36px;
+    padding: 0;
+    flex: 0 0 36px;
+    justify-content: center;
+  }
+  .play-back-text { display: none; }
+  .play-actions { margin-left: 0; gap: 6px; flex: 0 0 auto; }
+  .play-actions .btn {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+  .play-actions .btn span { display: none; }
+  .saves-toggle { display: inline-flex; }
+  .play-layout {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    padding: 0;
+  }
+  .stage {
+    position: relative;
+    z-index: 1;
+    flex: 1;
+    min-height: 0;
+    gap: 0;
+  }
+  .stage-frame {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+    aspect-ratio: auto;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  #game { min-height: 0; }
+  .stage-foot { display: none; }
+  .toasts { bottom: calc(14px + env(safe-area-inset-bottom)); }
+  .saves-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 35;
+    background: rgba(0, 0, 0, 0.55);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+  }
+  .saves-backdrop.open { opacity: 1; pointer-events: auto; }
+  .play-side {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    z-index: 40;
+    display: block;
+    max-height: 78vh;
+    max-height: 78dvh;
+    padding: 12px 12px calc(12px + env(safe-area-inset-bottom));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: #0d0e10;
+    border-top: 1px solid var(--line);
+    border-radius: 14px 14px 0 0;
+    box-shadow: 0 -18px 60px rgba(0, 0, 0, 0.55);
+    transform: translateY(105%);
+    transition: transform 0.22s ease;
+  }
+  .play-side.open { transform: none; }
+  .side-sheet-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin: -12px -12px 12px;
+    padding: 12px;
+    background: #0d0e10;
+    border-bottom: 1px solid var(--line-soft);
+    color: var(--muted);
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+  .side-sheet-head .icon-btn { width: 30px; height: 30px; }
+  .play-side .side-card { margin-bottom: 10px; }
+  body.sheet-open { overflow: hidden; }
 }

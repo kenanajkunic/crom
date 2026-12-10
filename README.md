@@ -183,9 +183,11 @@ fine; crom draws a platform-colored placeholder.
 
 ## Playing games in the browser
 
-crom serves the EmulatorJS player at `/play/<game-id>`. EmulatorJS itself is a
-separate third-party download and is not committed with crom. Install the
-stable assets into `web/emulatorjs/`:
+crom serves the EmulatorJS player at `/play/<game-id>`. On phones the stage
+fills the viewport and the saves/states sidebar becomes a slide-up sheet with
+a **Saves** button in the top bar; desktop keeps the two-column layout.
+EmulatorJS itself is a separate third-party download and is not committed with
+crom. Install the stable assets into `web/emulatorjs/`:
 
 ```sh
 make emulatorjs

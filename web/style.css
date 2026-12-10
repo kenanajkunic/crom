@@ -1455,11 +1455,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .card:focus-within .card-play {
   opacity: 1;
   transform: translate(-50%, -50%) scale(1);
-  pointer-events: auto;
-}
-.card-play:active {
-  transform: translate(-50%, -50%) scale(0.9);
-  transition-duration: 45ms;
 }
 
 .fav-btn {
@@ -1991,7 +1986,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .icon-btn:active,
 .tile-card:active { transform: scale(0.97); }
 
-:where(.btn, .icon-btn, .tile-card, .nav-item, .select-wrap select, .search-clear, .view-toggle button, .chip button, .chip-reset, .card-play):focus-visible {
+:where(.btn, .icon-btn, .tile-card, .nav-item, .select-wrap select, .search-clear, .view-toggle button, .chip button, .chip-reset):focus-visible {
   outline: 2px solid rgba(217, 119, 87, 0.85);
   outline-offset: 2px;
 }

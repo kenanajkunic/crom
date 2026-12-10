@@ -1269,14 +1269,8 @@ function artElement(game) {
   art.append(favorite);
   if (game.core) {
     art.classList.add('playable');
-    const play = el('button', 'card-play');
-    play.type = 'button';
-    play.setAttribute('aria-label', `Play ${game.title}`);
+    const play = el('span', 'card-play');
     play.append(el('span', 'play-glyph'));
-    play.addEventListener('click', (event) => {
-      event.stopPropagation();
-      playGame(game);
-    });
     art.append(play);
   }
   if (game.status && game.status !== 'unplayed') {

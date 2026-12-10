@@ -78,6 +78,12 @@ rather than one per file; files are re-fingerprinted every 20 ticks so edits
 in place are picked up too. Set `CROM_WATCH_SECONDS` to change the interval,
 or to `0` to disable it.
 
+Rescans are incremental. A file whose size and modification time still match
+the index is not parsed again, and a directory's files are only re-read when
+its gamelist or artwork changed. On a 30,000-game library a rescan with
+nothing changed takes about 0.15s instead of 1.9s; the first scan after
+upgrading is a full one.
+
 Equivalent environment variables:
 
 - `CROM_PASSWORD`, `CROM_USERNAME` — enable/configure Basic auth
@@ -378,7 +384,9 @@ Writes are raw request bodies for uploads. Query values are URL-encoded; crom
 also accepts `+` as a space.
 
 Downloads, artwork and static assets send `ETag` and `Last-Modified` and honour
-`If-None-Match`, `If-Modified-Since` and `If-Range`. Browsers revalidate
+`If-None-Match`, `If-Modified-Since` and `If-Range`. Scripts, styles and pages
+are sent gzip-compressed when the client accepts it; range requests always get
+the identity body. Browsers revalidate
 artwork cheaply with `304 Not Modified`, and resumable downloads start over
 cleanly if the file changed between requests.
 

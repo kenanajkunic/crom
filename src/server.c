@@ -3,6 +3,7 @@
 #include <microhttpd.h>
 
 #include <arpa/inet.h>
+#include <zlib.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -1170,6 +1171,182 @@ static void *watch_libraries(void *unused)
 /* ---- static files ---------------------------------------------------- */
 
 static int safe_static_path(const char *url, char *relative, size_t capacity,
+                            int *no_cache);
+
+/* Compressing a file once per full response is cheap because scripts and
+   styles revalidate: after the first load the browser gets a 304 with no
+   body, so gzip runs only when the file actually changed. */
+#define CROM_GZIP_MAX (8u * 1024u * 1024u)
+
+static int static_compressible(const char *path)
+{
+    static const char *extensions[] = {
+        ".js", ".css", ".html", ".htm", ".svg", ".json", ".txt", ".xml",
+        ".map", ".webmanifest",
+    };
+    const char *dot = strrchr(path, '.');
+    if (!dot)
+        return 0;
+    for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); ++i)
+        if (strcasecmp(dot, extensions[i]) == 0)
+            return 1;
+    return 0;
+}
+
+static int accepts_gzip(struct MHD_Connection *connection)
+{
+    const char *header = MHD_lookup_connection_value(
+        connection, MHD_HEADER_KIND, MHD_HTTP_HEADER_ACCEPT_ENCODING);
+    if (!header)
+        return 0;
+    const char *at = header;
+    while (*at) {
+        while (*at == ',' || *at == ' ' || *at == '\t')
+            ++at;
+        const char *start = at;
+        while (*at && *at != ',')
+            ++at;
+        const char *end = at;
+        if (end - start >= 4 && strncasecmp(start, "gzip", 4) == 0 &&
+            (end - start == 4 || start[4] == ';')) {
+            int refused = 0;
+            for (const char *p = start + 4; p + 1 < end; ++p)
+                if ((p[0] == 'q' || p[0] == 'Q') && p[1] == '=' &&
+                    strtod(p + 2, NULL) <= 0.0)
+                    refused = 1;
+            if (!refused)
+                return 1;
+        }
+    }
+    return 0;
+}
+
+static enum MHD_Result serve_static_gzip(struct MHD_Connection *connection,
+                                         const char *path,
+                                         const char *content_type,
+                                         const char *cache_control)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return serve_file(connection, path, content_type, NULL, cache_control);
+    struct stat info;
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0 ||
+        (uint64_t)info.st_size > CROM_GZIP_MAX) {
+        close(fd);
+        return serve_file(connection, path, content_type, NULL, cache_control);
+    }
+    const char *cache = cache_control ? cache_control : "public, max-age=3600";
+    char etag[96];
+    char last_modified[64];
+    file_etag(&info, etag, sizeof(etag));
+    http_date_time(info.st_mtime, last_modified, sizeof(last_modified));
+    const char *if_none_match = MHD_lookup_connection_value(
+        connection, MHD_HEADER_KIND, "If-None-Match");
+    const char *if_modified_since = MHD_lookup_connection_value(
+        connection, MHD_HEADER_KIND, "If-Modified-Since");
+    int unchanged = 0;
+    if (if_none_match && *if_none_match)
+        unchanged = etag_list_matches(if_none_match, etag);
+    else if (if_modified_since && *if_modified_since) {
+        time_t since = 0;
+        unchanged = parse_http_date(if_modified_since, &since) &&
+                    (time_t)info.st_mtime <= since;
+    }
+    if (unchanged) {
+        close(fd);
+        return send_not_modified(connection, etag, last_modified, cache);
+    }
+    size_t size = (size_t)info.st_size;
+    unsigned char *input = malloc(size ? size : 1);
+    if (!input) {
+        close(fd);
+        return serve_file(connection, path, content_type, NULL, cache_control);
+    }
+    size_t used = 0;
+    while (used < size) {
+        ssize_t got = read(fd, input + used, size - used);
+        if (got <= 0)
+            break;
+        used += (size_t)got;
+    }
+    close(fd);
+    if (used != size) {
+        free(input);
+        return serve_file(connection, path, content_type, NULL, cache_control);
+    }
+
+    z_stream stream;
+    memset(&stream, 0, sizeof(stream));
+    if (deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8,
+                     Z_DEFAULT_STRATEGY) != Z_OK) {
+        free(input);
+        return serve_file(connection, path, content_type, NULL, cache_control);
+    }
+    uLong bound = deflateBound(&stream, (uLong)size);
+    unsigned char *output = malloc(bound ? bound : 1);
+    if (!output) {
+        deflateEnd(&stream);
+        free(input);
+        return serve_file(connection, path, content_type, NULL, cache_control);
+    }
+    stream.next_in = input;
+    stream.avail_in = (uInt)size;
+    stream.next_out = output;
+    stream.avail_out = (uInt)bound;
+    int status = deflate(&stream, Z_FINISH);
+    size_t compressed = (size_t)stream.total_out;
+    deflateEnd(&stream);
+    free(input);
+    if (status != Z_STREAM_END || !compressed || compressed >= used) {
+        free(output);
+        return serve_file(connection, path, content_type, NULL, cache_control);
+    }
+
+    struct MHD_Response *response = MHD_create_response_from_buffer(
+        compressed, output, MHD_RESPMEM_MUST_FREE);
+    if (!response) {
+        free(output);
+        return MHD_NO;
+    }
+    MHD_add_response_header(response, MHD_HTTP_HEADER_CONTENT_TYPE,
+                            content_type ? content_type : mime_type(path));
+    MHD_add_response_header(response, MHD_HTTP_HEADER_CONTENT_ENCODING, "gzip");
+    MHD_add_response_header(response, "Vary", "Accept-Encoding");
+    MHD_add_response_header(response, MHD_HTTP_HEADER_CACHE_CONTROL, cache);
+    MHD_add_response_header(response, "ETag", etag);
+    MHD_add_response_header(response, "Last-Modified", last_modified);
+    add_security_headers(response);
+    enum MHD_Result result = MHD_queue_response(connection, MHD_HTTP_OK,
+                                                response);
+    MHD_destroy_response(response);
+    return result;
+}
+
+static enum MHD_Result serve_static(struct MHD_Connection *connection,
+                                    const char *url)
+{
+    char relative[CROM_PATH_MAX];
+    int no_cache = 0;
+    if (safe_static_path(url, relative, sizeof(relative), &no_cache) != 0)
+        return send_error(connection, MHD_HTTP_NOT_FOUND, "not found");
+    char candidate[CROM_PATH_MAX];
+    int written = snprintf(candidate, sizeof(candidate), "%s/%s",
+                           web_root_canonical, relative);
+    if (written < 0 || (size_t)written >= sizeof(candidate))
+        return send_error(connection, MHD_HTTP_NOT_FOUND, "not found");
+    char resolved[CROM_PATH_MAX];
+    if (!realpath(candidate, resolved) ||
+        !path_within(web_root_canonical, resolved))
+        return send_error(connection, MHD_HTTP_NOT_FOUND, "not found");
+    const char *cache = no_cache ? "no-cache" : "public, max-age=3600";
+    if (static_compressible(resolved) && accepts_gzip(connection) &&
+        !MHD_lookup_connection_value(connection, MHD_HEADER_KIND, "Range"))
+        return serve_static_gzip(connection, resolved, mime_type(resolved),
+                                 cache);
+    return serve_file(connection, resolved, mime_type(resolved), NULL, cache);
+}
+
+static int safe_static_path(const char *url, char *relative, size_t capacity,
                             int *no_cache)
 {
     *no_cache = 0;
@@ -1202,26 +1379,6 @@ static int safe_static_path(const char *url, char *relative, size_t capacity,
          strcasecmp(extension, ".svg") == 0))
         *no_cache = 1;
     return 0;
-}
-
-static enum MHD_Result serve_static(struct MHD_Connection *connection,
-                                    const char *url)
-{
-    char relative[CROM_PATH_MAX];
-    int no_cache = 0;
-    if (safe_static_path(url, relative, sizeof(relative), &no_cache) != 0)
-        return send_error(connection, MHD_HTTP_NOT_FOUND, "not found");
-    char candidate[CROM_PATH_MAX];
-    int written = snprintf(candidate, sizeof(candidate), "%s/%s",
-                           web_root_canonical, relative);
-    if (written < 0 || (size_t)written >= sizeof(candidate))
-        return send_error(connection, MHD_HTTP_NOT_FOUND, "not found");
-    char resolved[CROM_PATH_MAX];
-    if (!realpath(candidate, resolved) ||
-        !path_within(web_root_canonical, resolved))
-        return send_error(connection, MHD_HTTP_NOT_FOUND, "not found");
-    return serve_file(connection, resolved, mime_type(resolved), NULL,
-                      no_cache ? "no-cache" : "public, max-age=3600");
 }
 
 /* ---- games API ------------------------------------------------------- */

@@ -69,6 +69,23 @@ typedef struct {
     size_t collected_capacity;
     dir_names dirs[DIR_CACHE_SLOTS];
     size_t dir_next;
+    /* Everything the previous scan left behind, so unchanged files and
+       directories can be recognised without touching them. */
+    game_index_entry *index;
+    size_t index_count;
+    size_t *index_slots;
+    size_t index_slot_count;
+    dir_stamp_entry *stamps;
+    size_t stamp_count;
+    size_t *stamp_slots;
+    size_t stamp_slot_count;
+    dir_stamp_entry *seen_stamps;
+    size_t seen_count;
+    size_t seen_capacity;
+    long *unchanged;
+    size_t unchanged_count;
+    size_t unchanged_capacity;
+    int gamelist_loaded;
     long games;
     int failed;
     char error[512];
@@ -101,6 +118,165 @@ static void dir_cache_flush(scan_context *context)
     for (size_t i = 0; i < DIR_CACHE_SLOTS; ++i)
         dir_names_free(&context->dirs[i]);
     context->dir_next = 0;
+}
+
+/* ---- unchanged-file bookkeeping -------------------------------------- */
+
+static uint64_t hash_text(const char *text);
+
+static size_t slot_capacity(size_t count)
+{
+    size_t capacity = 16;
+    while (capacity < count * 2)
+        capacity *= 2;
+    return capacity;
+}
+
+static void index_build(scan_context *context)
+{
+    if (!context->index_count)
+        return;
+    size_t capacity = slot_capacity(context->index_count);
+    context->index_slots = calloc(capacity, sizeof(*context->index_slots));
+    if (!context->index_slots)
+        return;
+    context->index_slot_count = capacity;
+    for (size_t i = 0; i < context->index_count; ++i) {
+        size_t at = (size_t)hash_text(context->index[i].path) & (capacity - 1);
+        while (context->index_slots[at])
+            at = (at + 1) & (capacity - 1);
+        context->index_slots[at] = i + 1;
+    }
+}
+
+static game_index_entry *index_find(scan_context *context, const char *path)
+{
+    if (!context->index_slot_count)
+        return NULL;
+    size_t at = (size_t)hash_text(path) & (context->index_slot_count - 1);
+    while (context->index_slots[at]) {
+        game_index_entry *entry = &context->index[context->index_slots[at] - 1];
+        if (strcmp(entry->path, path) == 0)
+            return entry;
+        at = (at + 1) & (context->index_slot_count - 1);
+    }
+    return NULL;
+}
+
+static void stamps_build(scan_context *context)
+{
+    if (!context->stamp_count)
+        return;
+    size_t capacity = slot_capacity(context->stamp_count);
+    context->stamp_slots = calloc(capacity, sizeof(*context->stamp_slots));
+    if (!context->stamp_slots)
+        return;
+    context->stamp_slot_count = capacity;
+    for (size_t i = 0; i < context->stamp_count; ++i) {
+        size_t at = (size_t)hash_text(context->stamps[i].path) & (capacity - 1);
+        while (context->stamp_slots[at])
+            at = (at + 1) & (capacity - 1);
+        context->stamp_slots[at] = i + 1;
+    }
+}
+
+static dir_stamp_entry *stamp_find(scan_context *context, const char *path)
+{
+    if (!context->stamp_slot_count)
+        return NULL;
+    size_t at = (size_t)hash_text(path) & (context->stamp_slot_count - 1);
+    while (context->stamp_slots[at]) {
+        dir_stamp_entry *entry =
+            &context->stamps[context->stamp_slots[at] - 1];
+        if (strcmp(entry->path, path) == 0)
+            return entry;
+        at = (at + 1) & (context->stamp_slot_count - 1);
+    }
+    return NULL;
+}
+
+static int remember_stamp(scan_context *context, const char *path,
+                          unsigned long long art_signature,
+                          long long gamelist_mtime, long long gamelist_size)
+{
+    if (context->seen_count == context->seen_capacity) {
+        size_t capacity = context->seen_capacity
+            ? context->seen_capacity * 2
+            : 64;
+        dir_stamp_entry *grown = realloc(context->seen_stamps,
+                                         capacity * sizeof(*grown));
+        if (!grown)
+            return -1;
+        context->seen_stamps = grown;
+        context->seen_capacity = capacity;
+    }
+    dir_stamp_entry *entry = &context->seen_stamps[context->seen_count];
+    memset(entry, 0, sizeof(*entry));
+    entry->path = strdup(path);
+    if (!entry->path)
+        return -1;
+    entry->art_signature = art_signature;
+    entry->gamelist_mtime = gamelist_mtime;
+    entry->gamelist_size = gamelist_size;
+    ++context->seen_count;
+    return 0;
+}
+
+static void remember_unchanged(scan_context *context, long id)
+{
+    if (context->unchanged_count == context->unchanged_capacity) {
+        size_t capacity = context->unchanged_capacity
+            ? context->unchanged_capacity * 2
+            : 256;
+        long *grown = realloc(context->unchanged, capacity * sizeof(*grown));
+        if (!grown) {
+            context->failed = 1;
+            snprintf(context->error, sizeof(context->error), "out of memory");
+            return;
+        }
+        context->unchanged = grown;
+        context->unchanged_capacity = capacity;
+    }
+    context->unchanged[context->unchanged_count++] = id;
+}
+
+/* True when this exact file was indexed by the previous scan with the same
+   modification time and size, so nothing about it can have changed. */
+static int file_unchanged(scan_context *context, const char *relative,
+                          const struct stat *info, long *id)
+{
+    game_index_entry *entry = index_find(context, relative);
+    if (!entry)
+        return 0;
+    if (entry->mtime != (long long)info->st_mtime ||
+        entry->size != (long long)info->st_size)
+        return 0;
+    *id = entry->id;
+    return 1;
+}
+
+static void index_free(scan_context *context)
+{
+    db_game_index_free(context->index, context->index_count);
+    context->index = NULL;
+    context->index_count = 0;
+    free(context->index_slots);
+    context->index_slots = NULL;
+    context->index_slot_count = 0;
+    db_dir_stamps_free(context->stamps, context->stamp_count);
+    context->stamps = NULL;
+    context->stamp_count = 0;
+    free(context->stamp_slots);
+    context->stamp_slots = NULL;
+    context->stamp_slot_count = 0;
+    db_dir_stamps_free(context->seen_stamps, context->seen_count);
+    context->seen_stamps = NULL;
+    context->seen_count = 0;
+    context->seen_capacity = 0;
+    free(context->unchanged);
+    context->unchanged = NULL;
+    context->unchanged_count = 0;
+    context->unchanged_capacity = 0;
 }
 
 static uint64_t hash_text(const char *text)
@@ -1514,18 +1690,112 @@ static void process_file(scan_context *context, const char *absolute,
     context->collected[context->collected_count++] = game;
 }
 
+/* Timestamp of the directory's gamelist.xml, or zeroes when there is none. */
+static void gamelist_stamp(const char *absolute_dir, long long *mtime,
+                           long long *size)
+{
+    *mtime = 0;
+    *size = 0;
+    char path[CROM_PATH_MAX];
+    int written = snprintf(path, sizeof(path), "%s/gamelist.xml", absolute_dir);
+    if (written < 0 || (size_t)written >= sizeof(path))
+        return;
+    struct stat info;
+    if (stat(path, &info) != 0 || !S_ISREG(info.st_mode))
+        return;
+    *mtime = (long long)info.st_mtime;
+    *size = (long long)info.st_size;
+}
+
+/* The gamelist is parsed lazily: a directory where every file is unchanged
+   never pays for the XML read. */
+static void ensure_gamelist(scan_context *context, const char *absolute,
+                            const char *relative)
+{
+    if (context->gamelist_loaded)
+        return;
+    context->gamelist_loaded = 1;
+    load_gamelist(context, absolute, relative);
+}
+
+/* Hash of the artwork names in a directory plus the media folders' timestamps.
+   This is what decides whether already indexed files need their art probed
+   again; ROM additions and removals leave it untouched. */
+static uint64_t art_files_signature(const char *absolute, struct dirent **entries,
+                                    int count)
+{
+    uint64_t hash = 1469598103934665603ULL;
+    for (int i = 0; i < count; ++i) {
+        const char *name = entries[i]->d_name;
+        const char *dot = strrchr(name, '.');
+        if (!dot)
+            continue;
+        int art = 0;
+        for (size_t e = 0; e < sizeof(image_extensions) / sizeof(image_extensions[0]); ++e)
+            if (strcasecmp(dot, image_extensions[e]) == 0)
+                art = 1;
+        if (!art && (strcasecmp(dot, ".mp4") == 0 ||
+                     strcasecmp(dot, ".webm") == 0))
+            art = 1;
+        if (!art)
+            continue;
+        signature_mix(&hash, name, strlen(name));
+    }
+    static const char *media_dirs[] = {
+        "media", "media/box2d", "media/screenshot", "media/marquee",
+        "media/fanart", "media/video",
+    };
+    for (size_t i = 0; i < sizeof(media_dirs) / sizeof(media_dirs[0]); ++i) {
+        char path[CROM_PATH_MAX];
+        int written = snprintf(path, sizeof(path), "%s/%s", absolute,
+                               media_dirs[i]);
+        struct stat info;
+        long long stamp = 0;
+        if (written > 0 && (size_t)written < sizeof(path) &&
+            stat(path, &info) == 0)
+            stamp = (long long)info.st_mtime;
+        signature_mix(&hash, &stamp, sizeof(stamp));
+    }
+    return hash;
+}
+
+static int relative_path(char *out, size_t capacity, const char *dir,
+                         const char *name)
+{
+    int written = dir && *dir
+        ? snprintf(out, capacity, "%s/%s", dir, name)
+        : snprintf(out, capacity, "%s", name);
+    return written > 0 && (size_t)written < capacity ? 0 : -1;
+}
+
 static void scan_directory(scan_context *context, const char *absolute,
                            const char *relative, const char *platform,
                            int depth)
 {
     if (context->failed || depth > 32)
         return;
-    load_gamelist(context, absolute, relative);
+
+    long long gamelist_mtime = 0;
+    long long gamelist_size = 0;
+    gamelist_stamp(absolute, &gamelist_mtime, &gamelist_size);
+    context->gamelist_loaded = 0;
 
     struct dirent **entries = NULL;
     int count = scandir(absolute, &entries, NULL, alphasort);
     if (count < 0)
         return;
+
+    /* Only artwork can change the appearance of an already indexed file, so a
+       directory stays "unchanged" when ROMs are added, removed or renamed:
+       those are picked up individually. The gamelist stamp covers metadata
+       edits. */
+    unsigned long long art_signature = art_files_signature(absolute, entries,
+                                                           count);
+    dir_stamp_entry *stamp = stamp_find(context, relative);
+    int dir_unchanged =
+        stamp && stamp->art_signature == art_signature &&
+        stamp->gamelist_mtime == gamelist_mtime &&
+        stamp->gamelist_size == gamelist_size;
     sidecar_list sidecars = {0};
     build_sidecar_list(absolute, entries, count, &sidecars);
     int i = 0;
@@ -1556,13 +1826,20 @@ static void scan_directory(scan_context *context, const char *absolute,
             struct stat target;
             if (stat(child_absolute, &target) == 0 && S_ISREG(target.st_mode)) {
                 char child_relative[CROM_PATH_MAX];
-                written = relative && *relative
-                    ? snprintf(child_relative, sizeof(child_relative), "%s/%s",
-                               relative, name)
-                    : snprintf(child_relative, sizeof(child_relative), "%s", name);
-                if (written > 0 && (size_t)written < sizeof(child_relative))
+                if (relative_path(child_relative, sizeof(child_relative),
+                                  relative, name) != 0) {
+                    free(entries[i]);
+                    continue;
+                }
+                long id = 0;
+                if (dir_unchanged &&
+                    file_unchanged(context, child_relative, &target, &id)) {
+                    remember_unchanged(context, id);
+                } else {
+                    ensure_gamelist(context, absolute, relative);
                     process_file(context, child_absolute, relative, name,
                                  platform, &target);
+                }
             }
         } else if (S_ISDIR(info.st_mode)) {
             const char *platform_dir = platform_slug_for_dir(name);
@@ -1571,17 +1848,28 @@ static void scan_directory(scan_context *context, const char *absolute,
                 continue;
             }
             char child_relative[CROM_PATH_MAX];
-            written = relative && *relative
-                ? snprintf(child_relative, sizeof(child_relative), "%s/%s",
-                           relative, name)
-                : snprintf(child_relative, sizeof(child_relative), "%s", name);
-            if (written > 0 && (size_t)written < sizeof(child_relative))
+            written = relative_path(child_relative, sizeof(child_relative),
+                                    relative, name);
+            if (written == 0)
                 scan_directory(context, child_absolute, child_relative,
                                platform_dir ? platform_dir : platform,
                                depth + 1);
         } else if (S_ISREG(info.st_mode)) {
-            process_file(context, child_absolute, relative, name, platform,
-                         &info);
+            char child_relative[CROM_PATH_MAX];
+            if (relative_path(child_relative, sizeof(child_relative), relative,
+                              name) != 0) {
+                free(entries[i]);
+                continue;
+            }
+            long id = 0;
+            if (dir_unchanged &&
+                file_unchanged(context, child_relative, &info, &id)) {
+                remember_unchanged(context, id);
+            } else {
+                ensure_gamelist(context, absolute, relative);
+                process_file(context, child_absolute, relative, name, platform,
+                             &info);
+            }
         }
         free(entries[i]);
     }
@@ -1591,6 +1879,12 @@ static void scan_directory(scan_context *context, const char *absolute,
         free(entries[j]);
     free(entries);
     sidecar_free(&sidecars);
+    if (!context->failed &&
+        remember_stamp(context, relative, art_signature, gamelist_mtime,
+                       gamelist_size) != 0) {
+        context->failed = 1;
+        snprintf(context->error, sizeof(context->error), "out of memory");
+    }
 }
 
 int scan_library(crom_db *database, long library_id, const char *root,
@@ -1616,6 +1910,19 @@ int scan_library(crom_db *database, long library_id, const char *root,
     context.library_id = library_id;
     snprintf(context.root, sizeof(context.root), "%s", canonical);
 
+    /* Load what the previous scan knew so unchanged files can be skipped
+       without parsing them again. A failure here just means a full scan. */
+    if (db_load_game_index(database, library_id, &context.index,
+                           &context.index_count, error, error_size) != 0 &&
+        error && error_size)
+        error[0] = '\0';
+    index_build(&context);
+    if (db_load_dir_stamps(database, library_id, &context.stamps,
+                           &context.stamp_count, error, error_size) != 0 &&
+        error && error_size)
+        error[0] = '\0';
+    stamps_build(&context);
+
     const char *base = strrchr(canonical, '/');
     base = base ? base + 1 : canonical;
     const char *initial_platform = platform_slug_for_dir(base);
@@ -1628,6 +1935,7 @@ int scan_library(crom_db *database, long library_id, const char *root,
         scanned_games_free(&context);
         table_free(&context.entries);
         dir_cache_flush(&context);
+        index_free(&context);
         return -1;
     }
 
@@ -1639,6 +1947,7 @@ int scan_library(crom_db *database, long library_id, const char *root,
         scanned_games_free(&context);
         table_free(&context.entries);
         dir_cache_flush(&context);
+        index_free(&context);
         return -1;
     }
     for (size_t i = 0; i < context.collected_count; ++i) {
@@ -1652,19 +1961,38 @@ int scan_library(crom_db *database, long library_id, const char *root,
             scanned_games_free(&context);
             table_free(&context.entries);
             dir_cache_flush(&context);
+            index_free(&context);
             return -1;
         }
         ++context.games;
+    }
+    /* Keep the rows the walk skipped: marking them with the new scan id is
+       what stops db_end_scan from deleting them. */
+    if (db_touch_games(database, context.scan_id, context.unchanged,
+                       context.unchanged_count, error, error_size) != 0 ||
+        db_save_dir_stamps(database, library_id, context.scan_id,
+                           context.seen_stamps, context.seen_count, error,
+                           error_size) != 0) {
+        db_abort_scan(database, context.statement);
+        scanned_games_free(&context);
+        table_free(&context.entries);
+        dir_cache_flush(&context);
+        index_free(&context);
+        return -1;
     }
     scanned_games_free(&context);
     if (db_end_scan(database, context.statement, library_id, context.scan_id,
                     error, error_size) != 0) {
         table_free(&context.entries);
         dir_cache_flush(&context);
+        index_free(&context);
         return -1;
     }
     table_free(&context.entries);
     dir_cache_flush(&context);
+    /* Report the size of the index, not just what this scan had to rewrite. */
+    context.games += (long)context.unchanged_count;
+    index_free(&context);
     if (games)
         *games = context.games;
     return 0;

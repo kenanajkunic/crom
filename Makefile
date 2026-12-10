@@ -6,6 +6,7 @@ SQLITE_CFLAGS ?= $(shell pkg-config --cflags sqlite3 2>/dev/null)
 SQLITE_LIBS ?= $(shell pkg-config --libs sqlite3 2>/dev/null || echo -lsqlite3)
 XML_CFLAGS ?= $(shell pkg-config --cflags libxml-2.0 2>/dev/null)
 XML_LIBS ?= $(shell pkg-config --libs libxml-2.0 2>/dev/null || echo -lxml2)
+ZLIB_LIBS ?= -lz
 
 SRC = src/server.c src/db.c src/scan.c src/gamelist.c src/platforms.c src/json.c src/util.c src/zip.c
 
@@ -17,7 +18,7 @@ build/crom: $(SRC) src/crom.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(MHD_CFLAGS) $(SQLITE_CFLAGS) $(XML_CFLAGS) \
 		-DCROM_WEB_ROOT='"web"' \
-		-o $@ $(SRC) $(MHD_LIBS) $(SQLITE_LIBS) $(XML_LIBS) -pthread
+		-o $@ $(SRC) $(MHD_LIBS) $(SQLITE_LIBS) $(XML_LIBS) $(ZLIB_LIBS) -pthread
 
 run: build/crom
 	./build/crom --library Games=./games

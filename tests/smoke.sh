@@ -152,7 +152,7 @@ check_contains "library listed" "$libraries" '"name":"Smoke"'
 check_contains "library count" "$libraries" '"count":2'
 
 config=$(curl -fsS "$BASE/api/config")
-check_contains "config reports schema version" "$config" '"schema":2'
+check_contains "config reports schema version" "$config" '"schema":3'
 
 platforms=$(curl -fsS "$BASE/api/platforms")
 check_contains "platform summary total" "$platforms" '"total":2'
@@ -276,7 +276,7 @@ check_contains "search by vendor" "$filtered" '"total":2'
 
 health=$(curl -fsS "$BASE/api/health")
 check_contains "health reports version" "$health" '"version":"'
-check_contains "health reports schema" "$health" '"schema":2'
+check_contains "health reports schema" "$health" '"schema":3'
 check_contains "health reports games" "$health" '"games":2'
 check_contains "health reports libraries" "$health" '"libraries":1'
 
@@ -842,7 +842,66 @@ fi
 stop_pid "$WATCH_PID"
 WATCH_PID=
 
+printf '==> incremental rescan\n'
+mkdir -p "$TMP/inc/roms/gb"
+printf 'AAAA' > "$TMP/inc/roms/gb/One.gb"
+printf 'AAAA' > "$TMP/inc/roms/gb/Two.gb"
+cat > "$TMP/inc/roms/gb/gamelist.xml" <<'XML'
+<?xml version="1.0"?>
+<gameList>
+  <game><path>./One.gb</path><name>First Name</name></game>
+</gameList>
+XML
+curl -fsS -X POST \
+    "$BASE/api/libraries?name=Inc&path=$TMP/inc/roms" >/dev/null
+inc_lib=$(curl -fsS "$BASE/api/libraries" |
+    sed -n 's/.*"id":\([0-9][0-9]*\),"name":"Inc".*/\1/p' | head -n 1)
+inc=$(curl -fsS "$BASE/api/games?q=First%20Name")
+check_contains "incremental library scanned" "$inc" '"total":1'
+
+curl -fsS -X POST "$BASE/api/scan" >/dev/null
+inc=$(curl -fsS "$BASE/api/games?q=First%20Name")
+check_contains "unchanged rescan keeps titles" "$inc" '"total":1'
+
+cat > "$TMP/inc/roms/gb/gamelist.xml" <<'XML'
+<?xml version="1.0"?>
+<gameList>
+  <game><path>./One.gb</path><name>Second Name</name></game>
+</gameList>
+XML
+curl -fsS -X POST "$BASE/api/scan" >/dev/null
+inc=$(curl -fsS "$BASE/api/games?q=Second%20Name")
+check_contains "rescan re-reads a changed gamelist" "$inc" '"total":1'
+
+printf 'PNGDATA' > "$TMP/inc/roms/gb/Two-boxart.png"
+curl -fsS -X POST "$BASE/api/scan" >/dev/null
+inc=$(curl -fsS "$BASE/api/games?q=Two")
+check_contains "rescan picks up new artwork" "$inc" '"box":true'
+
+printf 'AAAA-BB' > "$TMP/inc/roms/gb/Two.gb"
+curl -fsS -X POST "$BASE/api/scan" >/dev/null
+inc=$(curl -fsS "$BASE/api/games?q=Two")
+check_contains "rescan picks up a changed file" "$inc" '"size":7'
+
+rm "$TMP/inc/roms/gb/One.gb"
+curl -fsS -X POST "$BASE/api/scan" >/dev/null
+inc=$(curl -fsS "$BASE/api/games?q=Second%20Name")
+check_contains "rescan drops a deleted file" "$inc" '"total":0'
+
+if [ -n "$inc_lib" ]; then
+    curl -fsS -X DELETE "$BASE/api/libraries/$inc_lib" >/dev/null
+    ok "incremental library removed"
+else
+    bad "incremental library id"
+fi
+
 printf '==> static files\n'
+check_contains "scripts gzip when accepted" \
+    "$(curl -sSI -H 'Accept-Encoding: gzip' "$BASE/app.js")" \
+    'Content-Encoding: gzip'
+check_status "range requests skip compression" 206 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Accept-Encoding: gzip' \
+        -H 'Range: bytes=0-9' "$BASE/app.js")"
 check_status "index served" 200 \
     "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/")"
 check_status "play page served" 200 \

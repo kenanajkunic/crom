@@ -137,6 +137,37 @@ int db_set_save_core(crom_db *database, long game_id, const char *kind,
 int db_library_game_count(crom_db *database, long library_id, long *count);
 int db_game_count(crom_db *database, long *count);
 int db_last_scan(crom_db *database, long long *when);
+
+/* A previously indexed file, used to skip unchanged files on a rescan. */
+typedef struct {
+    long id;
+    long long mtime;
+    long long size;
+    char *path;
+} game_index_entry;
+
+/* Hashed timestamps for one directory, so a rescan can tell at a glance that
+   nothing inside it needs re-reading. */
+typedef struct {
+    char *path;
+    unsigned long long art_signature;
+    long long gamelist_mtime;
+    long long gamelist_size;
+} dir_stamp_entry;
+
+int db_load_game_index(crom_db *database, long library_id,
+                       game_index_entry **entries, size_t *count, char *error,
+                       size_t error_size);
+void db_game_index_free(game_index_entry *entries, size_t count);
+int db_touch_games(crom_db *database, long scan_id, const long *ids,
+                   size_t count, char *error, size_t error_size);
+int db_load_dir_stamps(crom_db *database, long library_id,
+                       dir_stamp_entry **entries, size_t *count, char *error,
+                       size_t error_size);
+void db_dir_stamps_free(dir_stamp_entry *entries, size_t count);
+int db_save_dir_stamps(crom_db *database, long library_id, long scan_id,
+                       const dir_stamp_entry *entries, size_t count, char *error,
+                       size_t error_size);
 int db_schema_version(crom_db *database);
 int db_library_game_ids(crom_db *database, long library_id, long **ids,
                         size_t *count, char *error, size_t error_size);

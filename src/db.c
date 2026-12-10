@@ -57,9 +57,9 @@ static int character_dir(const char *environment, const char *fallback_suffix,
 }
 
 /* Schema version handled by `migrations`. Version 1 is the original layout;
-   version 2 removes the trigger from this baseline and rebuilds save_cores
-   with a cascading foreign key. */
-#define CROM_SCHEMA_VERSION 2
+   version 2 gives save_cores a cascading foreign key; version 3 adds the
+   directory stamps that let a rescan skip unchanged files. */
+#define CROM_SCHEMA_VERSION 3
 
 static const char *schema =
     "PRAGMA journal_mode=WAL;"
@@ -163,6 +163,18 @@ static const migration_t migrations[] = {
      "PRAGMA user_version=2;"
      "COMMIT;"
      "PRAGMA foreign_keys=ON;"},
+    {3, "directory stamps for incremental scans",
+     "BEGIN IMMEDIATE;"
+     "CREATE TABLE dir_stamps("
+     " library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,"
+     " path TEXT NOT NULL,"
+     " art_signature INTEGER NOT NULL DEFAULT 0,"
+     " gamelist_mtime INTEGER NOT NULL DEFAULT 0,"
+     " gamelist_size INTEGER NOT NULL DEFAULT 0,"
+     " scan_id INTEGER NOT NULL DEFAULT 0,"
+     " PRIMARY KEY(library_id,path));"
+     "PRAGMA user_version=3;"
+     "COMMIT;"},
 };
 
 #define MIGRATION_COUNT (sizeof(migrations) / sizeof(migrations[0]))
@@ -567,6 +579,23 @@ int db_end_scan(crom_db *database, sqlite3_stmt *statement, long library_id,
     sqlite3_bind_int64(cleanup, 1, library_id);
     sqlite3_bind_int64(cleanup, 2, scan_id);
     int result = sqlite3_step(cleanup);
+    sqlite3_finalize(cleanup);
+    if (result != SQLITE_DONE) {
+        set_db_error(error, error_size, database->db, "cannot clean index");
+        sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);
+        return -1;
+    }
+    /* Stamps for directories that no longer exist go away with the games. */
+    if (sqlite3_prepare_v2(database->db,
+            "DELETE FROM dir_stamps WHERE library_id=?1 AND scan_id<>?2", -1,
+            &cleanup, NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot clean index");
+        sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);
+        return -1;
+    }
+    sqlite3_bind_int64(cleanup, 1, library_id);
+    sqlite3_bind_int64(cleanup, 2, scan_id);
+    result = sqlite3_step(cleanup);
     sqlite3_finalize(cleanup);
     if (result != SQLITE_DONE) {
         set_db_error(error, error_size, database->db, "cannot clean index");
@@ -1712,6 +1741,197 @@ int db_game_count(crom_db *database, long *count)
         *count = (long)sqlite3_column_int64(statement, 0);
     sqlite3_finalize(statement);
     return 0;
+}
+
+int db_load_game_index(crom_db *database, long library_id,
+                       game_index_entry **entries, size_t *count, char *error,
+                       size_t error_size)
+{
+    *entries = NULL;
+    *count = 0;
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "SELECT id,path,mtime,size FROM games WHERE library_id=?1", -1,
+            &statement, NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot read games");
+        return -1;
+    }
+    sqlite3_bind_int64(statement, 1, library_id);
+    game_index_entry *list = NULL;
+    size_t used = 0;
+    int step;
+    while ((step = sqlite3_step(statement)) == SQLITE_ROW) {
+        game_index_entry *grown = realloc(list, (used + 1) * sizeof(*grown));
+        if (!grown) {
+            db_game_index_free(list, used);
+            sqlite3_finalize(statement);
+            set_error(error, error_size, "out of memory");
+            return -1;
+        }
+        list = grown;
+        memset(&list[used], 0, sizeof(list[used]));
+        list[used].id = (long)sqlite3_column_int64(statement, 0);
+        list[used].mtime = sqlite3_column_int64(statement, 2);
+        list[used].size = sqlite3_column_int64(statement, 3);
+        const unsigned char *path = sqlite3_column_text(statement, 1);
+        list[used].path = strdup(path ? (const char *)path : "");
+        if (!list[used].path) {
+            db_game_index_free(list, used);
+            sqlite3_finalize(statement);
+            set_error(error, error_size, "out of memory");
+            return -1;
+        }
+        ++used;
+    }
+    sqlite3_finalize(statement);
+    if (step != SQLITE_DONE) {
+        db_game_index_free(list, used);
+        set_db_error(error, error_size, database->db, "cannot read games");
+        return -1;
+    }
+    *entries = list;
+    *count = used;
+    return 0;
+}
+
+void db_game_index_free(game_index_entry *entries, size_t count)
+{
+    for (size_t i = 0; i < count; ++i)
+        free(entries[i].path);
+    free(entries);
+}
+
+int db_touch_games(crom_db *database, long scan_id, const long *ids,
+                   size_t count, char *error, size_t error_size)
+{
+    if (!count)
+        return 0;
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "UPDATE games SET scan_id=?1 WHERE id=?2", -1, &statement,
+            NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot update index");
+        return -1;
+    }
+    int result = 0;
+    for (size_t i = 0; i < count; ++i) {
+        sqlite3_reset(statement);
+        sqlite3_clear_bindings(statement);
+        sqlite3_bind_int64(statement, 1, scan_id);
+        sqlite3_bind_int64(statement, 2, ids[i]);
+        if (sqlite3_step(statement) != SQLITE_DONE) {
+            set_db_error(error, error_size, database->db,
+                         "cannot update index");
+            result = -1;
+            break;
+        }
+    }
+    sqlite3_finalize(statement);
+    return result;
+}
+
+int db_load_dir_stamps(crom_db *database, long library_id,
+                       dir_stamp_entry **entries, size_t *count, char *error,
+                       size_t error_size)
+{
+    *entries = NULL;
+    *count = 0;
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "SELECT path,art_signature,gamelist_mtime,gamelist_size"
+            " FROM dir_stamps"
+            " WHERE library_id=?1", -1, &statement, NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db,
+                     "cannot read directory stamps");
+        return -1;
+    }
+    sqlite3_bind_int64(statement, 1, library_id);
+    dir_stamp_entry *list = NULL;
+    size_t used = 0;
+    int step;
+    while ((step = sqlite3_step(statement)) == SQLITE_ROW) {
+        dir_stamp_entry *grown = realloc(list, (used + 1) * sizeof(*grown));
+        if (!grown) {
+            db_dir_stamps_free(list, used);
+            sqlite3_finalize(statement);
+            set_error(error, error_size, "out of memory");
+            return -1;
+        }
+        list = grown;
+        memset(&list[used], 0, sizeof(list[used]));
+        const unsigned char *path = sqlite3_column_text(statement, 0);
+        list[used].path = strdup(path ? (const char *)path : "");
+        list[used].art_signature =
+            (unsigned long long)sqlite3_column_int64(statement, 1);
+        list[used].gamelist_mtime = sqlite3_column_int64(statement, 2);
+        list[used].gamelist_size = sqlite3_column_int64(statement, 3);
+        if (!list[used].path) {
+            db_dir_stamps_free(list, used);
+            sqlite3_finalize(statement);
+            set_error(error, error_size, "out of memory");
+            return -1;
+        }
+        ++used;
+    }
+    sqlite3_finalize(statement);
+    if (step != SQLITE_DONE) {
+        db_dir_stamps_free(list, used);
+        set_db_error(error, error_size, database->db,
+                     "cannot read directory stamps");
+        return -1;
+    }
+    *entries = list;
+    *count = used;
+    return 0;
+}
+
+void db_dir_stamps_free(dir_stamp_entry *entries, size_t count)
+{
+    for (size_t i = 0; i < count; ++i)
+        free(entries[i].path);
+    free(entries);
+}
+
+int db_save_dir_stamps(crom_db *database, long library_id, long scan_id,
+                       const dir_stamp_entry *entries, size_t count, char *error,
+                       size_t error_size)
+{
+    if (!count)
+        return 0;
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "INSERT INTO dir_stamps(library_id,path,art_signature,"
+            "gamelist_mtime,gamelist_size,scan_id)"
+            " VALUES(?1,?2,?3,?4,?5,?6)"
+            " ON CONFLICT(library_id,path) DO UPDATE SET"
+            " art_signature=excluded.art_signature,"
+            "gamelist_mtime=excluded.gamelist_mtime,"
+            " gamelist_size=excluded.gamelist_size,scan_id=excluded.scan_id",
+            -1, &statement, NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db,
+                     "cannot save directory stamps");
+        return -1;
+    }
+    int result = 0;
+    for (size_t i = 0; i < count; ++i) {
+        sqlite3_reset(statement);
+        sqlite3_clear_bindings(statement);
+        sqlite3_bind_int64(statement, 1, library_id);
+        sqlite3_bind_text(statement, 2, entries[i].path, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(statement, 3,
+                           (sqlite3_int64)entries[i].art_signature);
+        sqlite3_bind_int64(statement, 4, entries[i].gamelist_mtime);
+        sqlite3_bind_int64(statement, 5, entries[i].gamelist_size);
+        sqlite3_bind_int64(statement, 6, scan_id);
+        if (sqlite3_step(statement) != SQLITE_DONE) {
+            set_db_error(error, error_size, database->db,
+                         "cannot save directory stamps");
+            result = -1;
+            break;
+        }
+    }
+    sqlite3_finalize(statement);
+    return result;
 }
 
 int db_last_scan(crom_db *database, long long *when)

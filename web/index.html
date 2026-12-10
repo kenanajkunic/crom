@@ -21,15 +21,7 @@
       <nav class="nav" aria-label="Library">
         <p class="nav-label">Library</p>
         <div id="nav-main"></div>
-        <p class="nav-label platforms-label">Platforms</p>
-        <div id="nav-platforms"></div>
       </nav>
-
-      <div class="sidebar-foot">
-        <div class="mini-stat"><span id="stat-total">0</span><small>games</small></div>
-        <div class="mini-stat"><span id="stat-platforms">0</span><small>systems</small></div>
-        <div class="mini-stat"><span id="stat-favorites">0</span><small>favorites</small></div>
-      </div>
     </aside>
 
     <main class="main">
@@ -45,15 +37,23 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7 9m5-5 5 5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
             Upload
           </button>
-          <button class="icon-btn" id="select-btn" title="Select games" aria-label="Select games">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-          </button>
-          <button class="icon-btn" id="scan-btn" title="Rescan libraries" aria-label="Rescan libraries">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66M20 4v7h-7"/></svg>
-          </button>
-          <button class="icon-btn" id="manage-btn" title="Manage libraries" aria-label="Manage libraries">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.88.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.65 8.9a1.7 1.7 0 0 0-.34-1.88l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.55h.05A1.7 1.7 0 0 0 10 3V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.88-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.05a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
-          </button>
+          <details class="more" id="more">
+            <summary class="icon-btn" title="More actions" aria-label="More actions">⋯</summary>
+            <div class="more-menu" id="more-menu">
+              <button type="button" id="select-btn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 11 3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                <span>Select games</span>
+              </button>
+              <button type="button" id="scan-btn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66M20 4v7h-7"/></svg>
+                <span>Rescan libraries</span>
+              </button>
+              <button type="button" id="manage-btn">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.88.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.65 8.9a1.7 1.7 0 0 0-.34-1.88l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.55h.05A1.7 1.7 0 0 0 10 3V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.88-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.05a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+                <span>Manage libraries</span>
+              </button>
+            </div>
+          </details>
         </div>
       </header>
 
@@ -63,12 +63,13 @@
           <h1 id="view-title">All games</h1>
           <p class="view-sub" id="view-sub">Loading your library…</p>
         </div>
-        <div class="quick-stats" id="quick-stats"></div>
       </section>
 
       <div class="toolbar" id="toolbar">
-        <div class="toolbar-left" id="filter-chips"></div>
         <div class="toolbar-right">
+          <label class="select-wrap" title="Platform">
+            <select id="platform-filter"></select>
+          </label>
           <label class="select-wrap" title="Status">
             <select id="status-filter">
               <option value="">All statuses</option>

@@ -1001,6 +1001,8 @@ function activeView() {
 }
 
 function renderQuickStats(total) {
+  const quick = $('#quick-stats');
+  if (!quick) return;
   const known = state.platforms.filter((p) => p.count > 0).length;
   const stats = [
     ['Games', Number(total || 0).toLocaleString(UI_LOCALE)],
@@ -1008,7 +1010,6 @@ function renderQuickStats(total) {
     ['Favorites', String(favoriteCount())],
     ['Playing', String(playingCount())],
   ];
-  const quick = $('#quick-stats');
   quick.replaceChildren();
   for (const [label, value] of stats) {
     const box = el('div', 'quick-stat');
@@ -1059,14 +1060,8 @@ function playingCount() {
 }
 
 function renderStats() {
-  const known = state.platforms.filter((p) => p.count > 0);
-  const totals = typeof state.platformsTotal === 'number'
-    ? state.platformsTotal
-    : state.platforms.reduce((sum, p) => sum + p.count, 0);
-  $('#stat-total').textContent = totals.toLocaleString(UI_LOCALE);
-  $('#stat-platforms').textContent = String(known.length);
-  $('#stat-favorites').textContent = String(state.favorites || 0);
   renderHead();
+  renderPlatformFilter();
 }
 
 function navItem(icon, name, count, active, onClick) {
@@ -1079,6 +1074,24 @@ function navItem(icon, name, count, active, onClick) {
   if (count !== null && count !== undefined) button.append(el('span', 'nav-count', count.toLocaleString(UI_LOCALE)));
   button.addEventListener('click', onClick);
   return button;
+}
+
+function renderPlatformFilter() {
+  const select = $('#platform-filter');
+  if (!select) return;
+  select.replaceChildren();
+  const all = el('option', '', 'All platforms');
+  all.value = '';
+  select.append(all);
+  const platforms = state.platforms
+    .filter((platform) => platform.count > 0)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const platform of platforms) {
+    const option = el('option', '', platform.name);
+    option.value = platform.slug;
+    select.append(option);
+  }
+  select.value = state.filters.platform || '';
 }
 
 function renderNav() {
@@ -1094,34 +1107,12 @@ function renderNav() {
   main.append(navItem('favorites', 'Favorites', state.favorites || 0,
     library && filters.favorite,
     () => setFilters({ platform: '', favorite: true, status: '', sort: 'title' })));
-  main.append(navItem('playing', 'Playing', state.playing || 0,
-    library && filters.status === 'playing',
-    () => setFilters({ platform: '', favorite: false, status: 'playing', sort: 'recent' })));
-  main.append(navItem('recent', 'Recently played', null,
-    library && filters.sort === 'recent' && !filters.favorite && !filters.status && !filters.platform,
-    () => setFilters({ platform: '', favorite: false, status: '', sort: 'recent' })));
-
-  const platforms = $('#nav-platforms');
-  platforms.replaceChildren();
-  const withGames = state.platforms.filter((p) => p.count > 0);
-  withGames.sort((a, b) => a.name.localeCompare(b.name));
-  if (!withGames.length) {
-    const note = el('p', 'nav-label', 'No platforms detected');
-    note.style.marginLeft = '10px';
-    note.style.textTransform = 'none';
-    note.style.letterSpacing = '0';
-    platforms.append(note);
-    return;
-  }
-  for (const platform of withGames) {
-    platforms.append(navItem(platform.slug, platform.name, platform.count,
-      state.page === 'library' && state.filters.platform === platform.slug,
-      () => setFilters({ platform: platform.slug, favorite: false, status: '', sort: 'title' })));
-  }
+  renderPlatformFilter();
 }
 
 function renderChips() {
   const container = $('#filter-chips');
+  if (!container) return;
   container.replaceChildren();
   const filters = state.filters;
   const chips = [];
@@ -1150,6 +1141,9 @@ function setFilters(patch) {
   const statusSelect = $('#status-filter');
   if (statusSelect && statusSelect.value !== (state.filters.status || ''))
     statusSelect.value = state.filters.status || '';
+  const platformSelect = $('#platform-filter');
+  if (platformSelect && platformSelect.value !== (state.filters.platform || ''))
+    platformSelect.value = state.filters.platform || '';
   /* A filter change hides games; keeping hidden selections could apply bulk
      actions to things the user cannot see. */
   state.selected.clear();
@@ -1322,7 +1316,6 @@ function showHomeChrome() {
 }
 
 function enterLibrary() {
-  if (state.page === 'library') return;
   state.page = 'library';
   $('#home').classList.add('hidden');
   $('#grid').classList.remove('hidden');
@@ -1344,30 +1337,6 @@ function homeShelf(title, games, onSeeAll) {
   const row = el('div', 'home-shelf-row');
   for (const game of games) row.append(gameCard(game));
   section.append(head, row);
-  return section;
-}
-
-function homePlatforms(platforms) {
-  if (!platforms.length) return null;
-  const section = el('section', 'home-shelf');
-  const head = el('div', 'home-shelf-head');
-  head.append(el('h2', '', 'Browse by platform'));
-  section.append(head);
-  const grid = el('div', 'home-platforms');
-  for (const platform of platforms) {
-    const tile = el('button', 'home-platform');
-    tile.type = 'button';
-    const icon = el('span', 'home-platform-icon');
-    icon.append(systemIcon(platform.slug));
-    const text = el('span', 'home-platform-text');
-    text.append(el('strong', '', platform.name));
-    text.append(el('small', '',
-      `${platform.count.toLocaleString(UI_LOCALE)} ${platform.count === 1 ? 'game' : 'games'}`));
-    tile.append(icon, text);
-    tile.addEventListener('click', () => setFilters({ platform: platform.slug, favorite: false, status: '', sort: 'title' }));
-    grid.append(tile);
-  }
-  section.append(grid);
   return section;
 }
 
@@ -1403,10 +1372,9 @@ async function renderHome() {
     return;
   }
   try {
-    const [playing, added, favorites] = await Promise.all([
+    const [playing, added] = await Promise.all([
       api(`/api/games?status=playing&sort=recent&limit=${HOME_SHELF_LIMIT}`),
       api(`/api/games?sort=added&limit=${HOME_SHELF_LIMIT}`),
-      api(`/api/games?favorite=1&sort=title&limit=${HOME_SHELF_LIMIT}`),
     ]);
     const sections = [];
     const continueShelf = homeShelf('Continue playing', playing.games || [],
@@ -1415,18 +1383,6 @@ async function renderHome() {
     const addedShelf = homeShelf('Recently added', added.games || [],
       () => setFilters({ status: '', favorite: false, platform: '', sort: 'added' }));
     if (addedShelf) sections.push(addedShelf);
-    const favoriteShelf = homeShelf('Favorites', favorites.games || [],
-      () => setFilters({ status: '', favorite: true, platform: '', sort: 'title' }));
-    if (favoriteShelf) sections.push(favoriteShelf);
-    const platforms = state.platforms
-      .filter((platform) => platform.count > 0)
-      .sort((a, b) => a.name.localeCompare(b.name));
-    const platformShelf = homePlatforms(platforms);
-    if (platformShelf) sections.push(platformShelf);
-    const all = el('button', 'home-all', `Browse all ${Number(total).toLocaleString(UI_LOCALE)} games`);
-    all.type = 'button';
-    all.addEventListener('click', () => setFilters({ platform: '', favorite: false, status: '', sort: 'title' }));
-    sections.push(all);
     home.replaceChildren(...sections);
   } catch (error) {
     const box = el('div', 'home-empty');
@@ -1563,6 +1519,7 @@ function updateCardFavorite(game) {
 /* ---------- selection & bulk actions ---------- */
 
 function setSelectMode(on) {
+  if (on && state.page !== 'library') setPage('library');
   state.selectMode = on;
   if (!on) state.selected.clear();
   $('#select-btn')?.classList.toggle('active', on);
@@ -3448,10 +3405,20 @@ function bindEvents() {
       loadGames(true);
     }
   });
+  $('#platform-filter').addEventListener('change', (event) => {
+    setFilters({ platform: event.target.value, favorite: false, status: '' });
+  });
   $('#sort').addEventListener('change', (event) => {
     state.filters.sort = event.target.value;
     renderChips();
     loadGames(true);
+  });
+  $('#more-menu').addEventListener('click', (event) => {
+    if (event.target.closest('button')) $('#more').open = false;
+  });
+  document.addEventListener('click', (event) => {
+    const more = $('#more');
+    if (more && more.open && !more.contains(event.target)) more.open = false;
   });
   $('#status-filter').addEventListener('change', (event) => {
     setFilters({ status: event.target.value });

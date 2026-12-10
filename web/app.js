@@ -1259,7 +1259,8 @@ function artElement(game) {
   if (game.core) {
     const play = el('button', 'card-play');
     play.type = 'button';
-    play.append(el('span', '', '▶'), document.createTextNode('Play'));
+    play.setAttribute('aria-label', `Play ${game.title}`);
+    play.append(el('span', 'play-glyph'));
     play.addEventListener('click', (event) => {
       event.stopPropagation();
       playGame(game);

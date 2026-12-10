@@ -152,6 +152,8 @@ check_contains "platform summary total" "$platforms" '"total":2'
 check_contains "nes platform" "$platforms" '"slug":"nes"'
 check_contains "nes core" "$platforms" '"core":"nes"'
 check_contains "snes core" "$platforms" '"core":"snes"'
+check_contains "platform extensions" "$platforms" '"extensions":['
+check_contains "gba extension" "$platforms" '".gba"'
 
 games=$(curl -fsS "$BASE/api/games")
 check_contains "games total" "$games" '"total":2'

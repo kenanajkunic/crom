@@ -19,6 +19,7 @@ const state = {
   artStamp: 0,
   selectMode: false,
   selected: new Set(),
+  extensionMap: new Map(),
   view: (() => {
     try {
       return localStorage.getItem('crom.view') === 'list' ? 'list' : 'grid';
@@ -116,6 +117,19 @@ const PLATFORM_ICONS = {
   x68000: 'computer', apple2: 'computer', pico8: 'cartridge',
   gameandwatch: 'handheld', pokemini: 'handheld', supervision: 'handheld',
 };
+
+function indexPlatformExtensions() {
+  const map = new Map();
+  for (const platform of state.platforms) {
+    for (const extension of platform.extensions || []) {
+      const key = String(extension).toLowerCase();
+      if (!map.has(key))
+        map.set(key, []);
+      map.get(key).push(platform);
+    }
+  }
+  state.extensionMap = map;
+}
 
 function systemIcon(key) {
   const kind = SYSTEM_ICONS[key]
@@ -785,6 +799,7 @@ async function loadAll() {
     state.favorites = platforms.favorites || 0;
     state.playing = platforms.playing || 0;
     state.libraries = libraries || [];
+    indexPlatformExtensions();
     $('#version').textContent = config.version || '';
     $('#footer-status').textContent = config.emulatorjs
       ? 'EmulatorJS ready for in-browser play'
@@ -808,6 +823,7 @@ async function refreshCounts() {
     state.favorites = platforms.favorites || 0;
     state.playing = platforms.playing || 0;
     state.libraries = libraries || [];
+    indexPlatformExtensions();
     renderNav();
     renderStats();
   } catch (_) { /* non-critical */ }
@@ -1759,6 +1775,44 @@ function requireWrites() {
   return false;
 }
 
+function fileExtension(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.p8.png'))
+    return '.p8.png';
+  const dot = lower.lastIndexOf('.');
+  return dot >= 0 ? lower.slice(dot) : '';
+}
+
+async function sniffIsoPlatform(file) {
+  try {
+    const buffer = await file.slice(0, 1024 * 1024).arrayBuffer();
+    const text = new TextDecoder('iso-8859-1').decode(new Uint8Array(buffer));
+    if (text.includes('PSP_GAME'))
+      return 'psp';
+    if (text.includes('SYSTEM.CNF'))
+      return 'psx';
+    if (text.includes('SEGA SEGASATURN'))
+      return 'saturn';
+    if (text.includes('SEGA SEGAKATANA'))
+      return 'dreamcast';
+  } catch (_) { /* content sniffing is best-effort */ }
+  return null;
+}
+
+async function detectPlatformForFile(file) {
+  const extension = fileExtension(file.name);
+  const candidates = state.extensionMap.get(extension) || [];
+  if (candidates.length === 1)
+    return { platform: candidates[0], reason: extension };
+  if (extension === '.iso') {
+    const slug = await sniffIsoPlatform(file);
+    const platform = slug && state.platforms.find((entry) => entry.slug === slug);
+    if (platform)
+      return { platform, reason: 'ISO contents' };
+  }
+  return null;
+}
+
 function openUpload() {
   if (!requireWrites()) return;
   if (!state.libraries.length) {
@@ -1793,6 +1847,8 @@ function openUpload() {
     platformSelect.append(option);
   }
   platformRow.append(platformSelect);
+  const detectNote = el('small', 'upload-detect', '');
+  platformRow.append(detectNote);
   body.append(platformRow);
 
   let librarySelect = null;
@@ -1820,16 +1876,42 @@ function openUpload() {
   body.append(drop);
 
   let selectedFile = null;
-  function chooseFile(file) {
+  let detectToken = 0;
+  async function chooseFile(file) {
     selectedFile = file || null;
+    const token = ++detectToken;
     if (!file) {
       fileName.textContent = '';
+      detectNote.textContent = '';
+      detectNote.classList.remove('ok');
       submit.disabled = true;
       return;
     }
     fileName.textContent = `${file.name} · ${formatSize(file.size)}`;
-    submit.disabled = false;
+    detectNote.textContent = 'Detecting system…';
+    detectNote.classList.remove('ok');
+    submit.disabled = true;
+    let detected = null;
+    try {
+      detected = await detectPlatformForFile(file);
+    } catch (_) { /* detection is best-effort */ }
+    if (token !== detectToken)
+      return;
+    if (detected) {
+      platformSelect.value = detected.platform.slug;
+      detectNote.textContent = `Detected ${detected.platform.name} (${detected.reason})`;
+      detectNote.classList.add('ok');
+    } else {
+      detectNote.textContent = 'Could not detect the system — choose one above.';
+    }
+    submit.disabled = !selectedFile;
   }
+  platformSelect.addEventListener('change', () => {
+    if (!selectedFile) return;
+    const chosen = state.platforms.find((entry) => entry.slug === platformSelect.value);
+    detectNote.textContent = chosen ? `Using ${chosen.name}` : '';
+    detectNote.classList.remove('ok');
+  });
   input.addEventListener('change', () => chooseFile(input.files && input.files[0]));
   drop.addEventListener('dragover', (event) => { event.preventDefault(); drop.classList.add('dragover'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));

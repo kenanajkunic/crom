@@ -332,6 +332,42 @@ int platform_rom_extension(const char *extension, int has_folder_platform)
     return 0;
 }
 
+int platform_extensions_json(strbuf *out, const char *slug)
+{
+    const platform_def *def = NULL;
+    for (size_t i = 0; i < PLATFORM_COUNT; ++i) {
+        if (strcmp(platforms[i].slug, slug) == 0) {
+            def = &platforms[i];
+            break;
+        }
+    }
+    if (!def)
+        return -1;
+    sb_putc(out, '[');
+    const char *p = def->extensions;
+    int first = 1;
+    while (p && *p) {
+        while (*p == ' ')
+            ++p;
+        if (!*p)
+            break;
+        const char *end = strchr(p, ' ');
+        size_t length = end ? (size_t)(end - p) : strlen(p);
+        char token[32];
+        if (length >= sizeof(token))
+            length = sizeof(token) - 1;
+        memcpy(token, p, length);
+        token[length] = '\0';
+        if (!first)
+            sb_putc(out, ',');
+        sb_json_string(out, token);
+        first = 0;
+        p = end ? end : p + strlen(p);
+    }
+    sb_putc(out, ']');
+    return out->failed ? -1 : 0;
+}
+
 int platform_json_all(strbuf *out)
 {
     sb_putc(out, '[');

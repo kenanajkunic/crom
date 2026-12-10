@@ -147,6 +147,7 @@ const char *platform_slug_for_dir(const char *dirname);
 const char *platform_slug_for_ext(const char *extension);
 int platform_valid(const char *slug);
 int platform_rom_extension(const char *extension, int has_folder_platform);
+int platform_extensions_json(strbuf *out, const char *slug);
 int platform_json_all(strbuf *out);
 size_t platform_total(void);
 const char *platform_slug_at(size_t index);

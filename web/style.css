@@ -712,6 +712,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 }
 .form-row textarea:focus { border-color: var(--accent); }
 .form-row small { color: var(--dim); font-size: 10.5px; line-height: 1.45; }
+.upload-detect.ok { color: var(--accent); }
 
 .cover-edit { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
 .cover-preview {

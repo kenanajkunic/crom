@@ -976,6 +976,9 @@ int db_platforms_json(crom_db *database, strbuf *out, char *error,
             sb_json_string(out, core);
         else
             sb_puts(out, "null");
+        sb_puts(out, ",\"extensions\":");
+        if (platform_extensions_json(out, slug) != 0)
+            sb_puts(out, "[]");
         sb_puts(out, ",\"count\":");
         sb_printf(out, "%ld", count);
         sb_putc(out, '}');
@@ -999,7 +1002,7 @@ int db_platforms_json(crom_db *database, strbuf *out, char *error,
         sb_json_string(out, found[f].slug);
         sb_puts(out, ",\"name\":");
         sb_json_string(out, platform_name(found[f].slug));
-        sb_puts(out, ",\"core\":null,\"count\":");
+        sb_puts(out, ",\"core\":null,\"extensions\":[],\"count\":");
         sb_printf(out, "%ld", found[f].count);
         sb_putc(out, '}');
         first = 0;

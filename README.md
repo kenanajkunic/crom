@@ -100,6 +100,12 @@ PlayStation, and the Saturn/Dreamcast boot markers are recognised too. Disc
 images that cannot be identified should live in a platform folder (for example
 `psp/`), where the folder name wins.
 
+The upload dialog detects the platform from the file extension (`.gba`, `.nes`,
+`.sfc`, `.cso`, `.pbp`, `.p8.png`, and so on). For a bare `.iso` it reads the
+first megabyte and sniffs the same disc markers before falling back to the
+platform selector. Archives and cue/bin sets stay manual because the extension
+alone is ambiguous.
+
 ### Metadata
 
 crom reads `gamelist.xml` files (the EmulationStation format) for titles,

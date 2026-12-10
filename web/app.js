@@ -1284,19 +1284,6 @@ function artElement(game) {
   return art;
 }
 
-function cardMeta(game) {
-  const meta = el('p', 'card-meta');
-  meta.append(systemIcon(game.platform));
-  const bits = [shortPlatform(game.platform)];
-  if (game.year) bits.push(String(game.year));
-  if (game.region) bits.push(game.region);
-  bits.forEach((bit, index) => {
-    if (index) meta.append(el('span', 'dot', '·'));
-    meta.append(el('span', '', bit));
-  });
-  return meta;
-}
-
 function renderEmptyState() {
   const empty = $('#empty');
   const hasFilters = Boolean(state.filters.q || state.filters.platform || state.filters.favorite || state.filters.status || state.filters.sort === 'recent');
@@ -1337,7 +1324,6 @@ function gameCard(game) {
 
   const body = el('div', 'card-body');
   body.append(el('h3', 'card-title', game.title));
-  body.append(cardMeta(game));
   card.append(body);
 
   card.addEventListener('click', () => {

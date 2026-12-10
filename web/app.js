@@ -907,9 +907,16 @@ async function loadAll() {
     $('#footer-status').textContent = config.emulatorjs
       ? 'EmulatorJS ready for in-browser play'
       : 'EmulatorJS not installed — downloads and saves still work';
+    const returning = restoreLibrary();
     renderNav();
     renderStats();
     await loadGames(true);
+    if (returning) {
+      if (returning.scroll)
+        requestAnimationFrame(() => window.scrollTo(0, returning.scroll));
+      if (returning.detail)
+        openDetail(returning.detail);
+    }
   } catch (error) {
     toast(error.message, 'error');
     $('#view-sub').textContent = 'Could not connect to the crom server.';
@@ -1864,18 +1871,46 @@ async function toggleFavorite(game) {
   }
 }
 
-async function playGame(game) {
+const LIBRARY_RETURN_KEY = 'crom.library-return';
+
+function rememberLibrary() {
+  try {
+    sessionStorage.setItem(LIBRARY_RETURN_KEY, JSON.stringify({
+      filters: state.filters,
+      scroll: window.scrollY,
+      detail: state.detail ? state.detail.id : null,
+    }));
+  } catch (_) { /* storage can be disabled */ }
+}
+
+function restoreLibrary() {
+  let saved = null;
+  try {
+    const raw = sessionStorage.getItem(LIBRARY_RETURN_KEY);
+    if (raw) {
+      saved = JSON.parse(raw);
+      sessionStorage.removeItem(LIBRARY_RETURN_KEY);
+    }
+  } catch (_) {
+    try { sessionStorage.removeItem(LIBRARY_RETURN_KEY); } catch (_) { /* ignore */ }
+  }
+  if (!saved) return null;
+  if (saved.filters) {
+    state.filters = { ...state.filters, ...saved.filters };
+    $('#search').value = state.filters.q || '';
+    $('#sort').value = state.filters.sort || 'title';
+    $('#status-filter').value = state.filters.status || '';
+  }
+  return saved;
+}
+
+function playGame(game) {
   if (!game.core) {
     toast('No emulator core is available for this platform', 'error');
     return;
   }
-  window.open(`/play/${game.id}`, '_blank', 'noopener');
-  try {
-    await updateUser(game.id, { play: 1 });
-    game.playCount = (game.playCount || 0) + 1;
-    game.lastPlayed = Math.floor(Date.now() / 1000);
-    refreshCounts();
-  } catch (_) { /* the player page still works */ }
+  rememberLibrary();
+  window.location.assign(`/play/${game.id}`);
 }
 
 /* ---------- upload modal ---------- */
@@ -3258,6 +3293,15 @@ function bindEvents() {
     } else {
       openUpload();
     }
+  });
+
+  window.addEventListener('pageshow', (event) => {
+    if (!event.persisted) return;
+    /* The browser restored this page from bfcache, so it kept the filters and
+       scroll position itself. Drop the saved copy so a later reload does not
+       apply stale state. */
+    try { sessionStorage.removeItem(LIBRARY_RETURN_KEY); } catch (_) { /* ignore */ }
+    refreshCounts();
   });
 
   document.addEventListener('keydown', (event) => {

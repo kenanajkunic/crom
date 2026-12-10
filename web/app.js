@@ -13,7 +13,6 @@ const state = {
   games: [],
   total: 0,
   limit: 120,
-  loading: false,
   filters: { platform: '', q: '', favorite: false, status: '', sort: 'title', library: 0 },
   detail: null,
   artStamp: 0,
@@ -986,18 +985,34 @@ function filterParams(reset) {
   return params;
 }
 
+/* Live search: every keystroke can start a request, but only the newest one
+   is allowed to render, and a superseded request is aborted. */
+let gridRequest = 0;
+let gridController = null;
+let gridLoadingMore = false;
+
 async function loadGames(reset = true) {
-  if (state.loading) return;
+  /* A fresh load wins; pagination waits for it and never runs twice. */
+  if (!reset && (gridController || gridLoadingMore)) return;
+  if (!reset) gridLoadingMore = true;
+  const request = ++gridRequest;
+  if (reset) {
+    if (gridController) gridController.abort();
+    gridController = new AbortController();
+  }
+  const signal = reset ? gridController.signal : undefined;
   if (state.page === 'search') showSearchChrome();
   else enterLibrary();
-  state.loading = true;
   if (reset) {
-    state.games = [];
-    $('#view-sub').textContent = 'Scanning the shelf…';
+    /* Keep the previous results on screen while the new ones load; blanking
+       the grid on every keystroke is what makes search feel slow. */
+    $('#grid').classList.add('is-loading');
     if (!$('#grid').childElementCount) showGridSkeleton();
   }
   try {
-    const data = await api(`/api/games?${queryString(filterParams(reset))}`);
+    const data = await api(`/api/games?${queryString(filterParams(reset))}`,
+      { signal });
+    if (request !== gridRequest) return;
     state.total = data.total;
     state.games = reset ? data.games : state.games.concat(data.games);
     renderGrid();
@@ -1005,9 +1020,14 @@ async function loadGames(reset = true) {
     renderChips();
     renderNav();
   } catch (error) {
+    if (error.name === 'AbortError' || request !== gridRequest) return;
     toast(error.message, 'error');
   } finally {
-    state.loading = false;
+    if (request === gridRequest) {
+      $('#grid').classList.remove('is-loading');
+      gridController = null;
+    }
+    if (!reset) gridLoadingMore = false;
   }
 }
 
@@ -1333,6 +1353,21 @@ function homeSkeleton() {
   }
 }
 
+/* Wrap the first case-insensitive occurrence of the current query so matches
+   stand out while typing. Falls back to plain text when there is no match. */
+function titleContent(text) {
+  const query = (state.filters.q || '').trim();
+  if (!query) return document.createTextNode(text);
+  const at = text.toLowerCase().indexOf(query.toLowerCase());
+  if (at < 0) return document.createTextNode(text);
+  const fragment = document.createDocumentFragment();
+  if (at) fragment.append(document.createTextNode(text.slice(0, at)));
+  fragment.append(el('mark', 'match', text.slice(at, at + query.length)));
+  if (at + query.length < text.length)
+    fragment.append(document.createTextNode(text.slice(at + query.length)));
+  return fragment;
+}
+
 function gameCard(game) {
   const selected = state.selected.has(game.id);
   const card = el('article', `card${state.selectMode ? ' selectable' : ''}${selected ? ' selected' : ''}`);
@@ -1348,7 +1383,9 @@ function gameCard(game) {
   }
 
   const body = el('div', 'card-body');
-  body.append(el('h3', 'card-title', game.title));
+  const heading = el('h3', 'card-title');
+  heading.append(titleContent(game.title));
+  body.append(heading);
   card.append(body);
 
   card.addEventListener('click', () => {
@@ -1756,7 +1793,9 @@ function renderList() {
     row.append(cover);
 
     const main = el('div', 'row-main');
-    main.append(el('div', 'row-title', game.title));
+    const rowTitle = el('div', 'row-title');
+    rowTitle.append(titleContent(game.title));
+    main.append(rowTitle);
     const metaBits = [];
     if (game.region) metaBits.push(game.region);
     if (game.size) metaBits.push(formatSize(game.size));
@@ -3714,22 +3753,30 @@ function bindEvents() {
     renderHead();
     searchInput.focus();
   };
-  $('#search-clear')?.addEventListener('click', clearSearch);
-  searchInput.addEventListener('input', (event) => {
-    syncSearchClear();
+  const runSearch = () => {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => {
-      const query = event.target.value.trim();
-      state.filters.q = query;
-      if (!query) {
-        state.games = [];
-        state.total = 0;
-        showSearchChrome();
-        renderHead();
-        return;
-      }
-      loadGames(true);
-    }, 240);
+    const query = searchInput.value.trim();
+    if (query === state.filters.q) return;
+    state.filters.q = query;
+    if (!query) {
+      state.games = [];
+      state.total = 0;
+      showSearchChrome();
+      renderHead();
+      return;
+    }
+    loadGames(true);
+  };
+  $('#search-clear')?.addEventListener('click', clearSearch);
+  searchInput.addEventListener('input', () => {
+    syncSearchClear();
+    /* 70ms keeps a fast typist from firing a request per character while
+       still feeling immediate; superseded requests are aborted anyway. */
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(runSearch, 70);
+  });
+  searchInput.addEventListener('search', () => {
+    if (!searchInput.value) clearSearch();
   });
   searchInput.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && searchInput.value) {
@@ -3737,17 +3784,7 @@ function bindEvents() {
       clearSearch();
       return;
     }
-    if (event.key === 'Enter') {
-      clearTimeout(searchTimer);
-      state.filters.q = event.target.value.trim();
-      if (state.filters.q) loadGames(true);
-      else {
-        state.games = [];
-        state.total = 0;
-        showSearchChrome();
-        renderHead();
-      }
-    }
+    if (event.key === 'Enter') runSearch();
   });
   $('#platform-filter').addEventListener('change', (event) => {
     setFilters({ platform: event.target.value, favorite: false, status: '' });

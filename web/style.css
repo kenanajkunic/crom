@@ -378,6 +378,16 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   align-items: flex-start;
   gap: 22px 14px;
   padding: 18px 0 8px;
+  transition: opacity 0.12s ease;
+}
+/* Results are being replaced; keep them visible but clearly provisional. */
+#grid.is-loading { opacity: 0.55; }
+.card-title mark.match,
+.row-title mark.match {
+  background: rgba(255, 255, 255, 0.17);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
 }
 .select-check {
   position: absolute; right: 8px; bottom: 8px; z-index: 4;

@@ -1,6 +1,7 @@
 #include "crom.h"
 
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,8 +13,13 @@ static int sb_reserve(strbuf *sb, size_t extra)
     if (sb->len + extra + 1 <= sb->cap)
         return 0;
     size_t capacity = sb->cap ? sb->cap : 256;
-    while (capacity < sb->len + extra + 1)
+    while (capacity < sb->len + extra + 1) {
+        if (capacity > SIZE_MAX / 2) {
+            sb->failed = 1;
+            return -1;
+        }
         capacity *= 2;
+    }
     char *grown = realloc(sb->data, capacity);
     if (!grown) {
         sb->failed = 1;

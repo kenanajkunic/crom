@@ -1329,7 +1329,8 @@ static void scan_directory(scan_context *context, const char *absolute,
         return;
     sidecar_list sidecars = {0};
     build_sidecar_list(absolute, entries, count, &sidecars);
-    for (int i = 0; i < count && !context->failed; ++i) {
+    int i = 0;
+    for (; i < count && !context->failed; ++i) {
         const char *name = entries[i]->d_name;
         if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 ||
             name[0] == '.') {
@@ -1385,6 +1386,10 @@ static void scan_directory(scan_context *context, const char *absolute,
         }
         free(entries[i]);
     }
+    /* A failed scan stops the loop early; release the entries that were
+       never visited so a bad library cannot leak memory on every rescan. */
+    for (int j = i; j < count; ++j)
+        free(entries[j]);
     free(entries);
     sidecar_free(&sidecars);
 }

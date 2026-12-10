@@ -267,6 +267,17 @@ filtered=$(curl -fsS "$BASE/api/games?q=zelda")
 check_contains "search filter" "$filtered" '"total":1'
 check_contains "search result" "$filtered" '"title":"Legend of Zelda, The"'
 
+printf '==> input edge cases\n'
+check_status "unknown game id is 404" 404 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/api/games/2147483647")"
+check_status "overflowing game id is 404" 404 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' \
+        "$BASE/api/games/999999999999999999999")"
+check_status "negative limit tolerated" 200 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/api/games?limit=-10")"
+check_status "huge offset tolerated" 200 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/api/games?offset=999999999")"
+
 printf '==> core settings\n'
 core=$(curl -fsS "$BASE/api/games/1/core")
 check_contains "core options" "$core" '"options":["nestopia"]'
@@ -766,6 +777,18 @@ else
         "$(curl -fsS -u crom:secret "$AUTH_BASE/api/config")" '"auth":true'
     check_status "wrong password rejected" 401 \
         "$(curl -sS -o /dev/null -w '%{http_code}' -u crom:wrong "$AUTH_BASE/api/games")"
+    check_status "malformed authorization rejected" 401 \
+        "$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H 'Authorization: Basic !!!!' "$AUTH_BASE/api/games")"
+    check_status "empty authorization rejected" 401 \
+        "$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H 'Authorization: Basic ' "$AUTH_BASE/api/games")"
+    check_status "non-basic authorization rejected" 401 \
+        "$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H 'Authorization: Bearer x' "$AUTH_BASE/api/games")"
+    check_status "lowercase scheme accepted" 200 \
+        "$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H 'Authorization: basic Y3JvbTpzZWNyZXQ=' "$AUTH_BASE/api/games")"
 fi
 
 stop_pid "$AUTH_PID"

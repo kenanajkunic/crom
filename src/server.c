@@ -369,7 +369,7 @@ static int decode_basic(const char *header, char *output, size_t capacity,
         return 0;
     header += 6;
     size_t used = 0;
-    int accumulator = 0;
+    unsigned int accumulator = 0;
     int bits = 0;
     for (const char *p = header; *p && *p != ' ' && *p != '\r' && *p != '\n'; ++p) {
         int value;

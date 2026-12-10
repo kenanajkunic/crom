@@ -1076,84 +1076,64 @@ int db_update_user(crom_db *database, long game_id, const char *favorite,
     }
     if (ensure_user_row(database, game_id, error, error_size) != 0)
         return -1;
-    if (favorite) {
-        int value = (*favorite == '1' || strcasecmp(favorite, "true") == 0);
-        sqlite3_stmt *statement = NULL;
-        if (sqlite3_prepare_v2(database->db,
-                "UPDATE user_data SET favorite=?1 WHERE game_id=?2", -1,
-                &statement, NULL) != SQLITE_OK)
-            return -1;
-        sqlite3_bind_int(statement, 1, value);
-        sqlite3_bind_int64(statement, 2, game_id);
-        sqlite3_step(statement);
-        sqlite3_finalize(statement);
+    if (play_seconds < 0)
+        play_seconds = 0;
+    int has_status = status && *status;
+    int has_rating = rating != NULL;
+    int rating_value = 0;
+    if (has_rating) {
+        rating_value = atoi(rating);
+        if (rating_value < 0)
+            rating_value = 0;
+        if (rating_value > 5)
+            rating_value = 5;
     }
-    if (status && *status) {
-        sqlite3_stmt *statement = NULL;
-        if (sqlite3_prepare_v2(database->db,
-                "UPDATE user_data SET status=?1 WHERE game_id=?2", -1,
-                &statement, NULL) != SQLITE_OK)
-            return -1;
-        sqlite3_bind_text(statement, 1, status, -1, SQLITE_TRANSIENT);
-        sqlite3_bind_int64(statement, 2, game_id);
-        sqlite3_step(statement);
-        sqlite3_finalize(statement);
+    int favorite_value =
+        favorite && (*favorite == '1' || strcasecmp(favorite, "true") == 0);
+    int update_played = mark_played || play_seconds > 0;
+    /* One statement keeps the whole update atomic without opening a
+       transaction that could collide with the scanner's transaction on the
+       shared connection. Unset fields fall back to their stored value. */
+    static const char *sql =
+        "UPDATE user_data SET"
+        " favorite=CASE WHEN ?1=0 THEN favorite ELSE ?2 END,"
+        " status=CASE WHEN ?3=0 THEN status ELSE ?4 END,"
+        " rating=CASE WHEN ?5=0 THEN rating WHEN ?6=0 THEN NULL ELSE ?6 END,"
+        " notes=CASE WHEN ?7=0 THEN notes ELSE ?8 END,"
+        " play_count=play_count+?9,"
+        " play_seconds=play_seconds+?10,"
+        " last_played=CASE WHEN ?11=0 THEN last_played ELSE ?12 END"
+        " WHERE game_id=?13";
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db, sql, -1, &statement, NULL) !=
+        SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot update game");
+        return -1;
     }
-    if (rating) {
-        int value = atoi(rating);
-        if (value < 0)
-            value = 0;
-        if (value > 5)
-            value = 5;
-        sqlite3_stmt *statement = NULL;
-        if (sqlite3_prepare_v2(database->db,
-                "UPDATE user_data SET rating=?1 WHERE game_id=?2", -1,
-                &statement, NULL) != SQLITE_OK)
-            return -1;
-        if (value == 0)
-            sqlite3_bind_null(statement, 1);
-        else
-            sqlite3_bind_int(statement, 1, value);
-        sqlite3_bind_int64(statement, 2, game_id);
-        sqlite3_step(statement);
-        sqlite3_finalize(statement);
-    }
-    if (notes) {
-        sqlite3_stmt *statement = NULL;
-        if (sqlite3_prepare_v2(database->db,
-                "UPDATE user_data SET notes=?1 WHERE game_id=?2", -1,
-                &statement, NULL) != SQLITE_OK)
-            return -1;
-        sqlite3_bind_text(statement, 1, notes, (int)strlen(notes),
-                          SQLITE_TRANSIENT);
-        sqlite3_bind_int64(statement, 2, game_id);
-        sqlite3_step(statement);
-        sqlite3_finalize(statement);
-    }
-    if (mark_played) {
-        sqlite3_stmt *statement = NULL;
-        if (sqlite3_prepare_v2(database->db,
-                "UPDATE user_data SET play_count=play_count+1,"
-                "last_played=?1 WHERE game_id=?2", -1, &statement, NULL) !=
-            SQLITE_OK)
-            return -1;
-        sqlite3_bind_int64(statement, 1, (sqlite3_int64)time(NULL));
-        sqlite3_bind_int64(statement, 2, game_id);
-        sqlite3_step(statement);
-        sqlite3_finalize(statement);
-    }
-    if (play_seconds > 0) {
-        sqlite3_stmt *statement = NULL;
-        if (sqlite3_prepare_v2(database->db,
-                "UPDATE user_data SET play_seconds=play_seconds+?1,"
-                "last_played=?2 WHERE game_id=?3", -1, &statement, NULL) !=
-            SQLITE_OK)
-            return -1;
-        sqlite3_bind_int64(statement, 1, (sqlite3_int64)play_seconds);
-        sqlite3_bind_int64(statement, 2, (sqlite3_int64)time(NULL));
-        sqlite3_bind_int64(statement, 3, game_id);
-        sqlite3_step(statement);
-        sqlite3_finalize(statement);
+    sqlite3_bind_int(statement, 1, favorite != NULL);
+    sqlite3_bind_int(statement, 2, favorite_value);
+    sqlite3_bind_int(statement, 3, has_status);
+    if (has_status)
+        sqlite3_bind_text(statement, 4, status, -1, SQLITE_TRANSIENT);
+    else
+        sqlite3_bind_null(statement, 4);
+    sqlite3_bind_int(statement, 5, has_rating);
+    sqlite3_bind_int(statement, 6, rating_value);
+    sqlite3_bind_int(statement, 7, notes != NULL);
+    if (notes)
+        sqlite3_bind_text(statement, 8, notes, -1, SQLITE_TRANSIENT);
+    else
+        sqlite3_bind_null(statement, 8);
+    sqlite3_bind_int(statement, 9, mark_played ? 1 : 0);
+    sqlite3_bind_int64(statement, 10, (sqlite3_int64)play_seconds);
+    sqlite3_bind_int(statement, 11, update_played);
+    sqlite3_bind_int64(statement, 12, (sqlite3_int64)time(NULL));
+    sqlite3_bind_int64(statement, 13, game_id);
+    int result = sqlite3_step(statement);
+    sqlite3_finalize(statement);
+    if (result != SQLITE_DONE) {
+        set_db_error(error, error_size, database->db, "cannot update game");
+        return -1;
     }
     return 0;
 }

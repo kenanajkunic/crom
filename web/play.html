@@ -38,47 +38,38 @@
 
   <main class="play-layout">
     <section class="play-lobby" id="play-lobby">
-      <div class="lobby-hero">
+      <div class="lobby-card">
         <div class="lobby-cover" id="lobby-cover"></div>
-        <div class="lobby-heading">
+        <div class="lobby-body">
           <p class="eyebrow" id="lobby-platform">Platform</p>
           <h2 id="lobby-title">Game</h2>
           <p id="lobby-meta"></p>
           <p class="bios-note hidden" id="lobby-bios"></p>
-        </div>
-        <button class="btn primary lobby-play" id="lobby-play" type="button" disabled>Loading…</button>
-        <label class="lobby-fullscreen">
-          <input type="checkbox" id="lobby-fullscreen">
-          <span>Start in fullscreen</span>
-        </label>
-        <a class="btn lobby-download" id="lobby-download" href="#" download>Download ROM</a>
-      </div>
 
-      <div class="lobby-resume">
-        <div class="lobby-tabs" role="tablist" aria-label="Saves and states">
-          <button class="lobby-tab active" id="lobby-tab-save" data-kind="save" type="button">
-            Saves <span id="lobby-save-count"></span>
-          </button>
-          <button class="lobby-tab" id="lobby-tab-state" data-kind="state" type="button">
-            States <span id="lobby-state-count"></span>
-          </button>
-        </div>
-        <div class="lobby-assets" id="lobby-assets"></div>
-      </div>
+          <div class="lobby-choice hidden" id="lobby-save-wrap">
+            <label for="lobby-save">Save</label>
+            <select id="lobby-save"></select>
+          </div>
+          <div class="lobby-choice hidden" id="lobby-state-wrap">
+            <label for="lobby-state">State</label>
+            <select id="lobby-state"></select>
+          </div>
 
-      <div class="lobby-settings">
-        <div class="lobby-setting">
-          <label for="lobby-core">Core</label>
-          <select id="lobby-core"></select>
-          <small id="lobby-core-note"></small>
+          <details class="lobby-advanced hidden" id="lobby-advanced">
+            <summary>Options</summary>
+            <div class="lobby-choice" id="lobby-core-wrap">
+              <label for="lobby-core">Core</label>
+              <select id="lobby-core"></select>
+            </div>
+            <p class="lobby-note hidden" id="lobby-disc-note"></p>
+          </details>
         </div>
-        <div class="lobby-setting hidden" id="lobby-disc-wrap">
-          <span>Discs</span>
-          <small id="lobby-disc-note"></small>
-        </div>
-        <div class="lobby-setting">
-          <span>Save sync</span>
-          <small>SRAM uploads automatically while you play.</small>
+        <div class="lobby-actions">
+          <label class="lobby-fullscreen">
+            <input type="checkbox" id="lobby-fullscreen">
+            <span>Fullscreen</span>
+          </label>
+          <button class="btn primary lobby-play" id="lobby-play" type="button" disabled>Loading…</button>
         </div>
       </div>
     </section>

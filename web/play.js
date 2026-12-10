@@ -22,7 +22,6 @@ const status = {
   gameRunning: false,
   selectedSave: null,
   selectedState: null,
-  lobbyTab: 'save',
   fullscreenOnPlay: false,
   uploadFile: null,
   played: false,
@@ -286,118 +285,95 @@ function renderLobbyBios() {
     note.textContent = 'No BIOS installed (optional); some games may not boot.';
 }
 
-function renderLobbyCore() {
-  const select = $('#lobby-core');
-  const note = $('#lobby-core-note');
-  const info = status.coreInfo;
-  select.replaceChildren();
-  const fallback = el('option', '', 'Default');
-  fallback.value = '';
-  select.append(fallback);
-  for (const core of (info && info.options) || []) {
-    const option = el('option', '', core);
-    option.value = core;
-    select.append(option);
-  }
-  select.value = (info && info.core) || '';
-  const hasOptions = Boolean(info && info.options && info.options.length);
-  select.disabled = !status.config.writes || !hasOptions;
-  if (!status.config.writes)
-    note.textContent = 'Writes are disabled for this client.';
-  else if (!hasOptions)
-    note.textContent = (status.core || status.game.core)
-      ? 'Only the default core is available.'
-      : 'No emulator core is mapped for this platform.';
-  else
-    note.textContent = 'Saved per game.';
-  select.onchange = async () => {
-    const next = select.value;
-    if (next === ((status.coreInfo && status.coreInfo.core) || '')) return;
-    select.disabled = true;
-    try {
-      status.coreInfo = await api(
-        `/api/games/${gameId}/core?core=${encodeURIComponent(next)}`,
-        { method: 'POST' });
-      status.core = status.coreInfo.core || status.game.core || null;
-      status.selectedState = latest('state');
-      const sidebar = $('#core-select');
-      if (sidebar) sidebar.value = status.coreInfo.core || '';
-      renderHeader();
-      renderLobby();
-    } catch (error) {
-      toast(error.message, 'error');
-      select.disabled = false;
-      select.value = (status.coreInfo && status.coreInfo.core) || '';
-    }
-  };
-}
-
-function renderLobbyDisc() {
-  const wrap = $('#lobby-disc-wrap');
-  const note = $('#lobby-disc-note');
-  if (!status.discs || status.discs.length < 2) {
+function renderLobbyChoice(kind) {
+  const wrap = kind === 'save' ? $('#lobby-save-wrap') : $('#lobby-state-wrap');
+  const select = kind === 'save' ? $('#lobby-save') : $('#lobby-state');
+  const assets = status.saves
+    .filter((save) => save.kind === kind &&
+      (kind !== 'state' || stateCompatible(save)))
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  if (!assets.length) {
     wrap.classList.add('hidden');
+    select.replaceChildren();
     return;
   }
   wrap.classList.remove('hidden');
-  note.textContent = `${status.discs.length} discs · swap them from the emulator's disk menu.`;
+  select.replaceChildren();
+  const none = el('option', '',
+    kind === 'save' ? 'Start empty' : 'No state');
+  none.value = '';
+  select.append(none);
+  for (const asset of assets) {
+    const option = el('option', '', asset.filename);
+    option.value = asset.filename;
+    if (asset.core)
+      option.textContent += ` · ${asset.core}`;
+    select.append(option);
+  }
+  const selected = kind === 'save' ? status.selectedSave : status.selectedState;
+  select.value = selected ? selected.filename : '';
+  select.onchange = () => {
+    const asset = assets.find((save) => save.filename === select.value) || null;
+    if (kind === 'save') status.selectedSave = asset;
+    else status.selectedState = asset;
+  };
 }
 
-function renderLobbyAssets() {
-  const saveCount = status.saves.filter((save) => save.kind === 'save').length;
-  const stateCount = status.saves.filter((save) =>
-    save.kind === 'state' && stateCompatible(save)).length;
-  $('#lobby-save-count').textContent = saveCount ? `(${saveCount})` : '';
-  $('#lobby-state-count').textContent = stateCount ? `(${stateCount})` : '';
-  $('#lobby-tab-save').classList.toggle('active', status.lobbyTab === 'save');
-  $('#lobby-tab-state').classList.toggle('active', status.lobbyTab === 'state');
+function renderLobbyAdvanced() {
+  const info = status.coreInfo;
+  const options = (info && info.options) || [];
+  const advanced = $('#lobby-advanced');
+  const coreWrap = $('#lobby-core-wrap');
+  const coreSelect = $('#lobby-core');
+  const discNote = $('#lobby-disc-note');
+  const multiDisc = status.discs && status.discs.length > 1;
 
-  const kind = status.lobbyTab;
-  const selected = kind === 'save' ? status.selectedSave : status.selectedState;
-  const assets = status.saves.filter((save) =>
-    save.kind === kind && (kind !== 'state' || stateCompatible(save)));
-  const list = $('#lobby-assets');
-  list.replaceChildren();
-
-  const none = el('button', `lobby-asset none${selected ? '' : ' selected'}`);
-  none.type = 'button';
-  none.append(el('span', 'lobby-asset-kind', 'none'));
-  none.append(el('span', 'lobby-asset-name',
-    kind === 'save' ? 'Start with empty save RAM' : 'Start without a save state'));
-  none.append(el('span', 'lobby-asset-check', selected ? '' : '✓'));
-  none.addEventListener('click', () => {
-    if (kind === 'save') status.selectedSave = null;
-    else status.selectedState = null;
-    renderLobbyAssets();
-  });
-  list.append(none);
-
-  if (!assets.length) {
-    list.append(el('p', 'lobby-empty',
-      kind === 'save'
-        ? 'No save RAM yet. One will be created when the game saves.'
-        : 'No compatible save states yet.'));
-    return;
+  if (options.length) {
+    coreWrap.classList.remove('hidden');
+    coreSelect.replaceChildren();
+    const fallback = el('option', '', 'Default');
+    fallback.value = '';
+    coreSelect.append(fallback);
+    for (const core of options) {
+      const option = el('option', '', core);
+      option.value = core;
+      coreSelect.append(option);
+    }
+    coreSelect.value = (info && info.core) || '';
+    coreSelect.disabled = !status.config.writes;
+    coreSelect.onchange = async () => {
+      const next = coreSelect.value;
+      if (next === ((status.coreInfo && status.coreInfo.core) || '')) return;
+      coreSelect.disabled = true;
+      try {
+        status.coreInfo = await api(
+          `/api/games/${gameId}/core?core=${encodeURIComponent(next)}`,
+          { method: 'POST' });
+        status.core = status.coreInfo.core || status.game.core || null;
+        status.selectedState = latest('state');
+        const sidebar = $('#core-select');
+        if (sidebar) sidebar.value = status.coreInfo.core || '';
+        renderHeader();
+        renderLobby();
+      } catch (error) {
+        toast(error.message, 'error');
+        coreSelect.disabled = false;
+        coreSelect.value = (status.coreInfo && status.coreInfo.core) || '';
+      }
+    };
+  } else {
+    coreWrap.classList.add('hidden');
+    coreSelect.replaceChildren();
   }
 
-  for (const asset of assets) {
-    const isSelected = selected && selected.filename === asset.filename;
-    const button = el('button',
-      `lobby-asset${isSelected ? ' selected' : ''}`);
-    button.type = 'button';
-    button.append(el('span', `lobby-asset-kind ${asset.kind}`, asset.kind));
-    button.append(el('span', 'lobby-asset-name', asset.filename));
-    const meta = [`${formatDate(asset.updatedAt)} · ${formatSize(asset.size)}`];
-    if (asset.core) meta.push(asset.core);
-    button.append(el('span', 'lobby-asset-meta', meta.join(' · ')));
-    button.append(el('span', 'lobby-asset-check', isSelected ? '✓' : ''));
-    button.addEventListener('click', () => {
-      if (kind === 'save') status.selectedSave = asset;
-      else status.selectedState = asset;
-      renderLobbyAssets();
-    });
-    list.append(button);
+  if (multiDisc) {
+    discNote.classList.remove('hidden');
+    discNote.textContent =
+      `${status.discs.length} discs · swap from the emulator's disk menu.`;
+  } else {
+    discNote.classList.add('hidden');
   }
+  advanced.classList.toggle('hidden', !options.length && !multiDisc);
 }
 
 function renderLobby() {
@@ -412,11 +388,11 @@ function renderLobby() {
   const played = formatDuration(game.playSeconds);
   if (played) bits.push(`${played} played`);
   $('#lobby-meta').textContent = bits.join(' · ');
-  $('#lobby-download').href = `/api/games/${game.id}/rom`;
   renderLobbyCover();
   renderLobbyBios();
-  renderLobbyCore();
-  renderLobbyDisc();
+  renderLobbyChoice('save');
+  renderLobbyChoice('state');
+  renderLobbyAdvanced();
   $('#lobby-fullscreen').checked = status.fullscreenOnPlay;
   const core = status.core || game.core;
   const playable = status.config.emulatorjs && Boolean(core);
@@ -431,7 +407,6 @@ function renderLobby() {
       ? 'No core is mapped for this platform'
       : 'Install EmulatorJS to play in the browser');
   $('#sync-now').disabled = true;
-  renderLobbyAssets();
 }
 
 async function startGame() {
@@ -995,14 +970,6 @@ function bindEvents() {
     else toast('Autosave disabled');
   });
   $('#lobby-play').addEventListener('click', startGame);
-  $('#lobby-tab-save').addEventListener('click', () => {
-    status.lobbyTab = 'save';
-    renderLobbyAssets();
-  });
-  $('#lobby-tab-state').addEventListener('click', () => {
-    status.lobbyTab = 'state';
-    renderLobbyAssets();
-  });
   $('#lobby-fullscreen').addEventListener('change', (event) => {
     status.fullscreenOnPlay = event.target.checked;
     try {
@@ -1091,9 +1058,6 @@ async function init() {
     }
     status.selectedSave = latest('save');
     status.selectedState = latest('state');
-    status.lobbyTab = status.selectedSave
-      ? 'save'
-      : (status.selectedState ? 'state' : 'save');
     renderHeader();
     renderCorePicker();
     renderSaves();

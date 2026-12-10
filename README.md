@@ -104,8 +104,15 @@ folder name wins.
 The upload dialog detects the platform from the file extension (`.gba`, `.nes`,
 `.sfc`, `.cso`, `.pbp`, `.p8.png`, and so on). For a bare `.iso`, `.bin` or
 `.img` it reads the first megabyte and sniffs the same disc markers before
-falling back to the platform selector. Archives and cue/bin sets stay manual
+falling back to the platform selector. Archives and multi-file sets stay manual
 because the extension alone is ambiguous.
+
+Keep each disc set in one platform folder. A `.cue`, `.gdi` or `.m3u` is the
+game entry and its track files are sidecars: crom does not index the tracks as
+separate games. A single-track cue is served as its `.bin` directly; multi-track
+cues, GDIs and M3Us are packed into a cached ZIP under
+`$XDG_STATE_HOME/crom/cache/romsets/` so EmulatorJS receives the descriptor and
+all of its tracks together.
 
 ### Metadata
 
@@ -227,6 +234,8 @@ manually.
 - Database: `$XDG_STATE_HOME/crom/crom.db` (default
   `~/.local/state/crom/crom.db`), WAL mode.
 - Saves and states: `$XDG_STATE_HOME/crom/saves/`
+- Disc archives: `$XDG_STATE_HOME/crom/cache/romsets/` (multi-track sets,
+  rebuilt when a source file changes)
 - Library list: `$XDG_CONFIG_HOME/crom/libraries.conf`
 - Web assets: `web/` relative to the working directory, or `--web-root`
 
@@ -306,6 +315,7 @@ make test
 a temporary port and exercises scanning, metadata editing, gamelist escaping
 and damaged-file repair, downloads, artwork validation, user updates, save
 upload/download/delete (including percent signs in filenames), ROM uploads,
-root-level gamelists, BIOS upload/download, library management, cross-origin
-write rejection, conditional requests and Basic auth. It exits non-zero on the
+root-level gamelists, BIOS upload/download, cue/bin sidecar handling, on-demand
+disc archives, library management, cross-origin write rejection, conditional
+requests and Basic auth. It exits non-zero on the
 first failure and cleans up after itself.

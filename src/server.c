@@ -929,6 +929,541 @@ static enum MHD_Result api_game_detail(struct MHD_Connection *connection,
     return queued;
 }
 
+/* ---- disc sets ------------------------------------------------------- */
+
+typedef struct {
+    char *path;
+    char *name;
+} disc_entry;
+
+typedef struct {
+    disc_entry *entries;
+    size_t count;
+    int zip_needed;
+    char direct[CROM_PATH_MAX];
+    char direct_name[512];
+} disc_set;
+
+static int has_extension(const char *path, const char *extension)
+{
+    const char *dot = strrchr(path, '.');
+    return dot && strcasecmp(dot, extension) == 0;
+}
+
+static int is_disc_container(const char *path)
+{
+    return has_extension(path, ".cue") || has_extension(path, ".gdi") ||
+           has_extension(path, ".m3u");
+}
+
+static void disc_set_free(disc_set *set)
+{
+    for (size_t i = 0; i < set->count; ++i) {
+        free(set->entries[i].path);
+        free(set->entries[i].name);
+    }
+    free(set->entries);
+    set->entries = NULL;
+    set->count = 0;
+}
+
+static int disc_set_add(disc_set *set, const char *path, const char *name)
+{
+    for (size_t i = 0; i < set->count; ++i)
+        if (strcmp(set->entries[i].path, path) == 0)
+            return 0;
+    disc_entry *grown =
+        realloc(set->entries, (set->count + 1) * sizeof(*set->entries));
+    if (!grown)
+        return -1;
+    set->entries = grown;
+    char *copy_path = strdup(path);
+    char *copy_name = strdup(name);
+    if (!copy_path || !copy_name) {
+        free(copy_path);
+        free(copy_name);
+        return -1;
+    }
+    set->entries[set->count].path = copy_path;
+    set->entries[set->count].name = copy_name;
+    ++set->count;
+    return 0;
+}
+
+static int safe_relative(const char *input, char *out, size_t capacity)
+{
+    char copy[CROM_PATH_MAX];
+    snprintf(copy, sizeof(copy), "%s", input ? input : "");
+    size_t used = 0;
+    const char *p = copy;
+    while (*p == ' ' || *p == '\t')
+        ++p;
+    size_t length = strlen(p);
+    while (length && (p[length - 1] == ' ' || p[length - 1] == '\t' ||
+                      p[length - 1] == '\r'))
+        --length;
+    if (!length)
+        return -1;
+    char token[CROM_PATH_MAX];
+    memcpy(token, p, length);
+    token[length] = '\0';
+    char *part = token;
+    while (*part) {
+        char *slash = strchr(part, '/');
+        if (slash)
+            *slash = '\0';
+        if (*part && strcmp(part, ".") != 0) {
+            if (strcmp(part, "..") == 0)
+                return -1;
+            if (used && used + 1 < capacity)
+                out[used++] = '/';
+            size_t part_length = strlen(part);
+            if (used + part_length + 1 >= capacity)
+                return -1;
+            memcpy(out + used, part, part_length);
+            used += part_length;
+        }
+        if (!slash)
+            break;
+        part = slash + 1;
+    }
+    out[used] = '\0';
+    return used ? 0 : -1;
+}
+
+static int disc_resolve(library_t *library, const char *base_dir,
+                        const char *prefix, const char *reference,
+                        disc_set *set, char *error, size_t error_size)
+{
+    char clean[CROM_PATH_MAX];
+    if (safe_relative(reference, clean, sizeof(clean)) != 0) {
+        if (error)
+            snprintf(error, error_size, "unsafe disc reference: %s",
+                     reference ? reference : "");
+        return -1;
+    }
+    char candidate[CROM_PATH_MAX];
+    int written = snprintf(candidate, sizeof(candidate), "%s/%s", base_dir,
+                           clean);
+    if (written < 0 || (size_t)written >= sizeof(candidate)) {
+        if (error)
+            snprintf(error, error_size, "disc reference path too long");
+        return -1;
+    }
+    char resolved[CROM_PATH_MAX];
+    if (!realpath(candidate, resolved) ||
+        !path_within(library->path, resolved)) {
+        if (error)
+            snprintf(error, error_size, "missing disc file: %s", clean);
+        return -1;
+    }
+    char archive_name[CROM_PATH_MAX];
+    written = snprintf(archive_name, sizeof(archive_name), "%s%s", prefix,
+                       clean);
+    if (written < 0 || (size_t)written >= sizeof(archive_name)) {
+        if (error)
+            snprintf(error, error_size, "disc archive path too long");
+        return -1;
+    }
+    if (disc_set_add(set, resolved, archive_name) != 0) {
+        if (error)
+            snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    return 0;
+}
+
+static int parse_cue_set(library_t *library, const char *cue_path,
+                         const char *base_dir, const char *prefix, int depth,
+                         disc_set *set, int *files, int *tracks, char *error,
+                         size_t error_size)
+{
+    size_t length = 0;
+    char *text = read_file(cue_path, &length);
+    if (!text) {
+        if (error)
+            snprintf(error, error_size, "cannot read %s", cue_path);
+        return -1;
+    }
+    (void)length;
+    const char *line = text;
+    while (line && *line) {
+        const char *end = strchr(line, '\n');
+        size_t line_length = end ? (size_t)(end - line) : strlen(line);
+        char copy[2048];
+        if (line_length >= sizeof(copy))
+            line_length = sizeof(copy) - 1;
+        memcpy(copy, line, line_length);
+        copy[line_length] = '\0';
+        char *value = copy;
+        while (*value == ' ' || *value == '\t')
+            ++value;
+        if (strncasecmp(value, "FILE", 4) == 0 &&
+            (value[4] == ' ' || value[4] == '\t')) {
+            char *p = value + 4;
+            while (*p == ' ' || *p == '\t')
+                ++p;
+            char reference[1024];
+            size_t used = 0;
+            if (*p == '"') {
+                ++p;
+                while (*p && *p != '"' && used + 1 < sizeof(reference))
+                    reference[used++] = *p++;
+            } else {
+                while (*p && *p != ' ' && *p != '\t' &&
+                       used + 1 < sizeof(reference))
+                    reference[used++] = *p++;
+            }
+            reference[used] = '\0';
+            if (reference[0]) {
+                if (disc_resolve(library, base_dir, prefix, reference, set,
+                                 error, error_size) != 0) {
+                    free(text);
+                    return -1;
+                }
+                ++*files;
+            }
+        } else if (strncasecmp(value, "TRACK", 5) == 0 &&
+                   (value[5] == ' ' || value[5] == '\t')) {
+            ++*tracks;
+        }
+        line = end ? end + 1 : NULL;
+    }
+    free(text);
+    (void)depth;
+    return 0;
+}
+
+static int parse_gdi_set(library_t *library, const char *gdi_path,
+                         const char *base_dir, const char *prefix, disc_set *set,
+                         int *files, int *tracks, char *error,
+                         size_t error_size)
+{
+    char *text = read_file(gdi_path, NULL);
+    if (!text) {
+        if (error)
+            snprintf(error, error_size, "cannot read %s", gdi_path);
+        return -1;
+    }
+    const char *line = text;
+    int first = 1;
+    while (line && *line) {
+        const char *end = strchr(line, '\n');
+        size_t line_length = end ? (size_t)(end - line) : strlen(line);
+        if (!first && line_length) {
+            char copy[2048];
+            if (line_length >= sizeof(copy))
+                line_length = sizeof(copy) - 1;
+            memcpy(copy, line, line_length);
+            copy[line_length] = '\0';
+            char *save = NULL;
+            char *fields[8];
+            size_t count = 0;
+            for (char *token = strtok_r(copy, " \t\r", &save);
+                 token && count < sizeof(fields) / sizeof(fields[0]);
+                 token = strtok_r(NULL, " \t\r", &save))
+                fields[count++] = token;
+            if (count >= 5) {
+                if (disc_resolve(library, base_dir, prefix, fields[4], set,
+                                 error, error_size) != 0) {
+                    free(text);
+                    return -1;
+                }
+                ++*files;
+                ++*tracks;
+            }
+        }
+        first = 0;
+        line = end ? end + 1 : NULL;
+    }
+    free(text);
+    return 0;
+}
+
+static int parse_m3u_set(library_t *library, const char *m3u_path,
+                         const char *base_dir, const char *prefix, int depth,
+                         disc_set *set, int *files, char *error,
+                         size_t error_size)
+{
+    if (depth > 2)
+        return 0;
+    char *text = read_file(m3u_path, NULL);
+    if (!text) {
+        if (error)
+            snprintf(error, error_size, "cannot read %s", m3u_path);
+        return -1;
+    }
+    const char *line = text;
+    while (line && *line) {
+        const char *end = strchr(line, '\n');
+        size_t line_length = end ? (size_t)(end - line) : strlen(line);
+        char copy[2048];
+        if (line_length >= sizeof(copy))
+            line_length = sizeof(copy) - 1;
+        memcpy(copy, line, line_length);
+        copy[line_length] = '\0';
+        char *value = copy;
+        while (*value == ' ' || *value == '\t' || *value == '\r')
+            ++value;
+        if (*value && *value != '#') {
+            if (disc_resolve(library, base_dir, prefix, value, set, error,
+                             error_size) != 0) {
+                free(text);
+                return -1;
+            }
+            ++*files;
+            if (has_extension(value, ".cue") || has_extension(value, ".gdi")) {
+                char clean[CROM_PATH_MAX];
+                if (safe_relative(value, clean, sizeof(clean)) == 0) {
+                    char dir_part[CROM_PATH_MAX];
+                    snprintf(dir_part, sizeof(dir_part), "%s", clean);
+                    char *slash = strrchr(dir_part, '/');
+                    char nested_base[CROM_PATH_MAX];
+                    char nested_prefix[CROM_PATH_MAX];
+                    if (slash) {
+                        *slash = '\0';
+                        snprintf(nested_base, sizeof(nested_base), "%s/%s",
+                                 base_dir, dir_part);
+                        snprintf(nested_prefix, sizeof(nested_prefix), "%s%s/",
+                                 prefix, dir_part);
+                    } else {
+                        snprintf(nested_base, sizeof(nested_base), "%s",
+                                 base_dir);
+                        snprintf(nested_prefix, sizeof(nested_prefix), "%s",
+                                 prefix);
+                    }
+                    char nested_full[CROM_PATH_MAX];
+                    char nested_resolved[CROM_PATH_MAX];
+                    snprintf(nested_full, sizeof(nested_full), "%s/%s",
+                             base_dir, clean);
+                    if (realpath(nested_full, nested_resolved)) {
+                        int nested_files = 0;
+                        int nested_tracks = 0;
+                        int nested_result;
+                        if (has_extension(clean, ".cue"))
+                            nested_result = parse_cue_set(
+                                library, nested_resolved, nested_base,
+                                nested_prefix, depth + 1, set, &nested_files,
+                                &nested_tracks, error, error_size);
+                        else
+                            nested_result = parse_gdi_set(
+                                library, nested_resolved, nested_base,
+                                nested_prefix, set, &nested_files,
+                                &nested_tracks, error, error_size);
+                        if (nested_result != 0) {
+                            free(text);
+                            return -1;
+                        }
+                    }
+                }
+            }
+        }
+        line = end ? end + 1 : NULL;
+    }
+    free(text);
+    return 0;
+}
+
+static int build_disc_set(library_t *library, const game_t *game,
+                          disc_set *set, char *error, size_t error_size)
+{
+    char primary[CROM_PATH_MAX];
+    int written = snprintf(primary, sizeof(primary), "%s/%s", library->path,
+                           game->path);
+    if (written < 0 || (size_t)written >= sizeof(primary)) {
+        if (error)
+            snprintf(error, error_size, "path too long");
+        return -1;
+    }
+    char directory[CROM_PATH_MAX];
+    snprintf(directory, sizeof(directory), "%s", primary);
+    char *slash = strrchr(directory, '/');
+    const char *base_name = slash ? slash + 1 : directory;
+    if (slash)
+        *slash = '\0';
+
+    int files = 0;
+    int tracks = 0;
+    if (has_extension(game->path, ".cue")) {
+        if (parse_cue_set(library, primary, directory, "", 0, set, &files,
+                          &tracks, error, error_size) != 0)
+            return -1;
+        if (files == 1 && tracks <= 1) {
+            snprintf(set->direct, sizeof(set->direct), "%s",
+                     set->entries[0].path);
+            snprintf(set->direct_name, sizeof(set->direct_name), "%s",
+                     set->entries[0].name);
+            disc_set_free(set);
+            return 0;
+        }
+        if (files == 0) {
+            snprintf(set->direct, sizeof(set->direct), "%s", primary);
+            snprintf(set->direct_name, sizeof(set->direct_name), "%s",
+                     base_name);
+            disc_set_free(set);
+            return 0;
+        }
+        set->zip_needed = 1;
+    } else if (has_extension(game->path, ".gdi")) {
+        if (parse_gdi_set(library, primary, directory, "", set, &files,
+                          &tracks, error, error_size) != 0)
+            return -1;
+        if (files == 0) {
+            snprintf(set->direct, sizeof(set->direct), "%s", primary);
+            snprintf(set->direct_name, sizeof(set->direct_name), "%s",
+                     base_name);
+            disc_set_free(set);
+            return 0;
+        }
+        set->zip_needed = 1;
+    } else if (has_extension(game->path, ".m3u")) {
+        if (parse_m3u_set(library, primary, directory, "", 0, set, &files,
+                          error, error_size) != 0)
+            return -1;
+        if (files == 0) {
+            snprintf(set->direct, sizeof(set->direct), "%s", primary);
+            snprintf(set->direct_name, sizeof(set->direct_name), "%s",
+                     base_name);
+            disc_set_free(set);
+            return 0;
+        }
+        set->zip_needed = 1;
+    } else {
+        snprintf(set->direct, sizeof(set->direct), "%s", primary);
+        snprintf(set->direct_name, sizeof(set->direct_name), "%s", base_name);
+        return 0;
+    }
+
+    if (disc_set_add(set, primary, base_name) != 0) {
+        if (error)
+            snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    return 0;
+}
+
+static uint64_t path_hash(const char *text)
+{
+    uint64_t hash = 1469598103934665603ULL;
+    for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
+        hash ^= *p;
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static pthread_mutex_t romset_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static int romset_cache_path(const game_t *game, char *out, size_t capacity,
+                             char *error, size_t error_size)
+{
+    char directory[CROM_PATH_MAX];
+    if (make_path(database.state_dir, "cache/romsets", directory,
+                  sizeof(directory)) != 0) {
+        if (error)
+            snprintf(error, error_size, "cache path too long");
+        return -1;
+    }
+    if (mkdir_p(directory, error, error_size) != 0)
+        return -1;
+    uint64_t hash = path_hash(game->path ? game->path : "");
+    int written = snprintf(out, capacity, "%s/%ld-%016llx.zip", directory,
+                           game->id, (unsigned long long)hash);
+    if (written < 0 || (size_t)written >= capacity) {
+        if (error)
+            snprintf(error, error_size, "cache path too long");
+        return -1;
+    }
+    return 0;
+}
+
+static int disc_set_fresh(const char *zip_path, const disc_set *set)
+{
+    struct stat info;
+    if (stat(zip_path, &info) != 0 || info.st_size == 0)
+        return 0;
+    time_t newest = 0;
+    for (size_t i = 0; i < set->count; ++i) {
+        struct stat source;
+        if (stat(set->entries[i].path, &source) != 0)
+            return 0;
+        if (source.st_mtime > newest)
+            newest = source.st_mtime;
+    }
+    return info.st_mtime >= newest;
+}
+
+static int ensure_romset(const game_t *game, disc_set *set, char *out,
+                         size_t capacity, char *error, size_t error_size)
+{
+    if (!set->zip_needed) {
+        int written = snprintf(out, capacity, "%s", set->direct);
+        return written >= 0 && (size_t)written < capacity ? 0 : -1;
+    }
+    char zip_path[CROM_PATH_MAX];
+    if (romset_cache_path(game, zip_path, sizeof(zip_path), error,
+                          error_size) != 0)
+        return -1;
+    if (disc_set_fresh(zip_path, set)) {
+        snprintf(out, capacity, "%s", zip_path);
+        return 0;
+    }
+    pthread_mutex_lock(&romset_mutex);
+    if (disc_set_fresh(zip_path, set)) {
+        pthread_mutex_unlock(&romset_mutex);
+        snprintf(out, capacity, "%s", zip_path);
+        return 0;
+    }
+    zip_entry_t *entries = calloc(set->count, sizeof(*entries));
+    if (!entries) {
+        pthread_mutex_unlock(&romset_mutex);
+        if (error)
+            snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+    for (size_t i = 0; i < set->count; ++i) {
+        entries[i].path = set->entries[i].path;
+        entries[i].name = set->entries[i].name;
+    }
+    char temporary[CROM_PATH_MAX];
+    int written = snprintf(temporary, sizeof(temporary), "%s.tmp.XXXXXX",
+                           zip_path);
+    if (written < 0 || (size_t)written >= sizeof(temporary)) {
+        free(entries);
+        pthread_mutex_unlock(&romset_mutex);
+        if (error)
+            snprintf(error, error_size, "cache path too long");
+        return -1;
+    }
+    int fd = mkstemp(temporary);
+    if (fd < 0) {
+        free(entries);
+        pthread_mutex_unlock(&romset_mutex);
+        if (error)
+            snprintf(error, error_size, "cannot create cache file");
+        return -1;
+    }
+    close(fd);
+    int result = zip_create(temporary, entries, set->count, error, error_size);
+    free(entries);
+    if (result != 0) {
+        unlink(temporary);
+        pthread_mutex_unlock(&romset_mutex);
+        return -1;
+    }
+    chmod(temporary, 0644);
+    if (rename(temporary, zip_path) != 0) {
+        unlink(temporary);
+        pthread_mutex_unlock(&romset_mutex);
+        if (error)
+            snprintf(error, error_size, "cannot store disc archive");
+        return -1;
+    }
+    pthread_mutex_unlock(&romset_mutex);
+    snprintf(out, capacity, "%s", zip_path);
+    return 0;
+}
+
 static enum MHD_Result api_game_file(struct MHD_Connection *connection, long id,
                                      const char *kind)
 {
@@ -973,6 +1508,43 @@ static enum MHD_Result api_game_file(struct MHD_Connection *connection, long id,
     if (!library) {
         game_free(&game);
         return send_error(connection, MHD_HTTP_NOT_FOUND, "library not found");
+    }
+    if (strcmp(kind, "rom") == 0 && is_disc_container(game.path)) {
+        disc_set set = {0};
+        char disc_error[512] = {0};
+        if (build_disc_set(library, &game, &set, disc_error,
+                           sizeof(disc_error)) != 0) {
+            disc_set_free(&set);
+            game_free(&game);
+            return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                              disc_error[0] ? disc_error
+                                            : "cannot read disc set");
+        }
+        char served[CROM_PATH_MAX];
+        if (ensure_romset(&game, &set, served, sizeof(served), disc_error,
+                          sizeof(disc_error)) != 0) {
+            disc_set_free(&set);
+            game_free(&game);
+            return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                              disc_error[0] ? disc_error
+                                            : "cannot build disc archive");
+        }
+        char disposition_name[512];
+        if (set.zip_needed)
+            snprintf(disposition_name, sizeof(disposition_name), "%s.zip",
+                     game.title ? game.title : "game");
+        else
+            snprintf(disposition_name, sizeof(disposition_name), "%s",
+                     set.direct_name);
+        char *disc_disposition = content_disposition(disposition_name, 1);
+        const char *disc_type = set.zip_needed
+            ? "application/zip" : content_type_for_rom(served);
+        enum MHD_Result disc_queued = serve_file(
+            connection, served, disc_type, disc_disposition, "private, no-store");
+        free(disc_disposition);
+        disc_set_free(&set);
+        game_free(&game);
+        return disc_queued;
     }
     char candidate[CROM_PATH_MAX];
     int written = snprintf(candidate, sizeof(candidate), "%s/%s",

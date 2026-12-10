@@ -7,7 +7,7 @@ SQLITE_LIBS ?= $(shell pkg-config --libs sqlite3 2>/dev/null || echo -lsqlite3)
 XML_CFLAGS ?= $(shell pkg-config --cflags libxml-2.0 2>/dev/null)
 XML_LIBS ?= $(shell pkg-config --libs libxml-2.0 2>/dev/null || echo -lxml2)
 
-SRC = src/server.c src/db.c src/scan.c src/gamelist.c src/platforms.c src/json.c src/util.c
+SRC = src/server.c src/db.c src/scan.c src/gamelist.c src/platforms.c src/json.c src/util.c src/zip.c
 
 .PHONY: all run test emulatorjs clean
 

@@ -867,6 +867,223 @@ static int is_disc_image(const char *extension)
            strcmp(extension, ".img") == 0;
 }
 
+/* ---- disc sidecars --------------------------------------------------- */
+
+typedef struct {
+    char **names;
+    size_t count;
+} sidecar_list;
+
+static void sidecar_add(sidecar_list *list, const char *name)
+{
+    if (!name || !*name)
+        return;
+    for (size_t i = 0; i < list->count; ++i)
+        if (strcmp(list->names[i], name) == 0)
+            return;
+    char **grown = realloc(list->names, (list->count + 1) * sizeof(char *));
+    if (!grown)
+        return;
+    list->names = grown;
+    list->names[list->count] = strdup(name);
+    if (list->names[list->count])
+        ++list->count;
+}
+
+static int sidecar_has(const sidecar_list *list, const char *name)
+{
+    for (size_t i = 0; i < list->count; ++i)
+        if (strcmp(list->names[i], name) == 0)
+            return 1;
+    return 0;
+}
+
+static void sidecar_free(sidecar_list *list)
+{
+    for (size_t i = 0; i < list->count; ++i)
+        free(list->names[i]);
+    free(list->names);
+    list->names = NULL;
+    list->count = 0;
+}
+
+static char *read_small_text(const char *path)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return NULL;
+    size_t capacity = 256 * 1024;
+    char *data = malloc(capacity + 1);
+    if (!data) {
+        fclose(file);
+        return NULL;
+    }
+    size_t length = fread(data, 1, capacity, file);
+    fclose(file);
+    data[length] = '\0';
+    return data;
+}
+
+static void collect_cue_sidecars(const char *text, sidecar_list *list)
+{
+    const char *p = text;
+    while ((p = strstr(p, "FILE")) != NULL) {
+        if (p != text && !isspace((unsigned char)p[-1])) {
+            p += 4;
+            continue;
+        }
+        p += 4;
+        while (*p == ' ' || *p == '\t')
+            ++p;
+        char name[512];
+        size_t used = 0;
+        if (*p == '"') {
+            ++p;
+            while (*p && *p != '"' && used + 1 < sizeof(name))
+                name[used++] = *p++;
+        } else {
+            while (*p && !isspace((unsigned char)*p) && used + 1 < sizeof(name))
+                name[used++] = *p++;
+        }
+        name[used] = '\0';
+        sidecar_add(list, name);
+    }
+}
+
+static void collect_gdi_sidecars(const char *text, sidecar_list *list)
+{
+    const char *line = text;
+    int first = 1;
+    while (line && *line) {
+        const char *end = strchr(line, '\n');
+        size_t length = end ? (size_t)(end - line) : strlen(line);
+        char copy[1024];
+        if (length >= sizeof(copy))
+            length = sizeof(copy) - 1;
+        memcpy(copy, line, length);
+        copy[length] = '\0';
+        if (!first) {
+            char *save = NULL;
+            char *fields[8];
+            size_t count = 0;
+            for (char *token = strtok_r(copy, " \t\r", &save);
+                 token && count < sizeof(fields) / sizeof(fields[0]);
+                 token = strtok_r(NULL, " \t\r", &save))
+                fields[count++] = token;
+            if (count >= 5)
+                sidecar_add(list, fields[4]);
+        }
+        first = 0;
+        line = end ? end + 1 : NULL;
+    }
+}
+
+static void collect_m3u_sidecars(const char *text, sidecar_list *list)
+{
+    const char *line = text;
+    while (line && *line) {
+        const char *end = strchr(line, '\n');
+        size_t length = end ? (size_t)(end - line) : strlen(line);
+        char copy[1024];
+        if (length >= sizeof(copy))
+            length = sizeof(copy) - 1;
+        memcpy(copy, line, length);
+        copy[length] = '\0';
+        char *value = copy;
+        while (*value == ' ' || *value == '\t' || *value == '\r')
+            ++value;
+        if (*value && *value != '#') {
+            char *slash = strrchr(value, '/');
+            if (!slash)
+                slash = strrchr(value, '\\');
+            const char *base = slash ? slash + 1 : value;
+            sidecar_add(list, base);
+        }
+        line = end ? end + 1 : NULL;
+    }
+}
+
+static void build_sidecar_list(const char *absolute_dir, struct dirent **entries,
+                               int count, sidecar_list *list)
+{
+    for (int i = 0; i < count; ++i) {
+        const char *name = entries[i]->d_name;
+        const char *dot = strrchr(name, '.');
+        if (!dot)
+            continue;
+        if (strcasecmp(dot, ".bin") == 0 || strcasecmp(dot, ".img") == 0) {
+            char stem[512];
+            size_t length = (size_t)(dot - name);
+            if (length >= sizeof(stem))
+                continue;
+            memcpy(stem, name, length);
+            stem[length] = '\0';
+            char candidate[CROM_PATH_MAX];
+            snprintf(candidate, sizeof(candidate), "%s/%s.cue", absolute_dir,
+                     stem);
+            if (file_is_regular(candidate))
+                sidecar_add(list, name);
+            snprintf(candidate, sizeof(candidate), "%s/%s.chd", absolute_dir,
+                     stem);
+            if (file_is_regular(candidate))
+                sidecar_add(list, name);
+            continue;
+        }
+        int cue = strcasecmp(dot, ".cue") == 0;
+        int gdi = strcasecmp(dot, ".gdi") == 0;
+        int m3u = strcasecmp(dot, ".m3u") == 0;
+        if (!cue && !gdi && !m3u)
+            continue;
+        char path[CROM_PATH_MAX];
+        int written = snprintf(path, sizeof(path), "%s/%s", absolute_dir, name);
+        if (written < 0 || (size_t)written >= sizeof(path))
+            continue;
+        char *text = read_small_text(path);
+        if (!text)
+            continue;
+        if (cue)
+            collect_cue_sidecars(text, list);
+        else if (gdi)
+            collect_gdi_sidecars(text, list);
+        else
+            collect_m3u_sidecars(text, list);
+        free(text);
+    }
+}
+
+static long long disc_data_size(const char *absolute_dir, const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    if (!dot)
+        return 0;
+    sidecar_list list = {0};
+    char path[CROM_PATH_MAX];
+    int written = snprintf(path, sizeof(path), "%s/%s", absolute_dir, name);
+    if (written < 0 || (size_t)written >= sizeof(path))
+        return 0;
+    char *text = read_small_text(path);
+    if (!text)
+        return 0;
+    if (strcasecmp(dot, ".cue") == 0)
+        collect_cue_sidecars(text, &list);
+    else if (strcasecmp(dot, ".gdi") == 0)
+        collect_gdi_sidecars(text, &list);
+    else if (strcasecmp(dot, ".m3u") == 0)
+        collect_m3u_sidecars(text, &list);
+    free(text);
+    long long total = 0;
+    for (size_t i = 0; i < list.count; ++i) {
+        struct stat info;
+        written = snprintf(path, sizeof(path), "%s/%s", absolute_dir,
+                           list.names[i]);
+        if (written > 0 && (size_t)written < sizeof(path) &&
+            stat(path, &info) == 0 && S_ISREG(info.st_mode))
+            total += (long long)info.st_size;
+    }
+    sidecar_free(&list);
+    return total;
+}
+
 static void process_file(scan_context *context, const char *absolute,
                          const char *relative_dir, const char *name,
                          const char *platform, const struct stat *info)
@@ -922,6 +1139,17 @@ static void process_file(scan_context *context, const char *absolute,
     game.filename = strdup(name);
     game.size = (long long)info->st_size;
     game.mtime = (long long)info->st_mtime;
+    if (strcmp(extension, ".cue") == 0 || strcmp(extension, ".gdi") == 0 ||
+        strcmp(extension, ".m3u") == 0) {
+        char absolute_dir[CROM_PATH_MAX];
+        snprintf(absolute_dir, sizeof(absolute_dir), "%s", absolute);
+        char *slash = strrchr(absolute_dir, '/');
+        if (slash)
+            *slash = '\0';
+        long long total = disc_data_size(absolute_dir, name);
+        if (total > 0)
+            game.size = total;
+    }
 
     char *title = NULL;
     char *region = NULL;
@@ -1014,6 +1242,8 @@ static void scan_directory(scan_context *context, const char *absolute,
     int count = scandir(absolute, &entries, NULL, alphasort);
     if (count < 0)
         return;
+    sidecar_list sidecars = {0};
+    build_sidecar_list(absolute, entries, count, &sidecars);
     for (int i = 0; i < count && !context->failed; ++i) {
         const char *name = entries[i]->d_name;
         if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 ||
@@ -1030,6 +1260,10 @@ static void scan_directory(scan_context *context, const char *absolute,
         }
         struct stat info;
         if (lstat(child_absolute, &info) != 0) {
+            free(entries[i]);
+            continue;
+        }
+        if (sidecar_has(&sidecars, name)) {
             free(entries[i]);
             continue;
         }
@@ -1067,6 +1301,7 @@ static void scan_directory(scan_context *context, const char *absolute,
         free(entries[i]);
     }
     free(entries);
+    sidecar_free(&sidecars);
 }
 
 int scan_library(crom_db *database, long library_id, const char *root,

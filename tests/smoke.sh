@@ -511,6 +511,45 @@ check_contains "root BIN title" "$ps1" '"title":"Fake PS1 Game"'
 ps2=$(curl -fsS "$BASE/api/games?q=Fake%20PS2")
 check_contains "root ISO detected as PS2" "$ps2" '"platform":"ps2"'
 
+printf '==> disc sets\n'
+printf 'FILE "Cue Single.bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n' \
+    > "$TMP/roms/psx/Cue Single.cue"
+printf 'SINGLEBIN' > "$TMP/roms/psx/Cue Single.bin"
+printf 'FILE "Cue Multi (Track 1).bin" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\nFILE "Cue Multi (Track 2).bin" BINARY\n  TRACK 02 AUDIO\n    INDEX 01 00:02:00\n' \
+    > "$TMP/roms/psx/Cue Multi.cue"
+printf 'TRACKONE' > "$TMP/roms/psx/Cue Multi (Track 1).bin"
+printf 'TRACKTWO' > "$TMP/roms/psx/Cue Multi (Track 2).bin"
+curl -fsS -X POST "$BASE/api/scan" >/dev/null
+cues=$(curl -fsS "$BASE/api/games?q=Cue")
+check_contains "single cue indexed" "$cues" '"title":"Cue Single"'
+check_contains "multi cue indexed" "$cues" '"title":"Cue Multi"'
+if printf '%s' "$cues" | grep -q '"path":"psx/Cue Single.bin"'; then
+    bad "cue bin is not a separate game"
+else
+    ok "cue bin is not a separate game"
+fi
+single_id=$(curl -fsS "$BASE/api/games?q=Cue%20Single" |
+    sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' | head -n 1)
+multi_id=$(curl -fsS "$BASE/api/games?q=Cue%20Multi" |
+    sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' | head -n 1)
+curl -fsS -o "$TMP/cue-single.bin" "$BASE/api/games/$single_id/rom"
+if cmp -s "$TMP/cue-single.bin" "$TMP/roms/psx/Cue Single.bin"; then
+    ok "single-track cue serves its bin"
+else
+    bad "single-track cue serves its bin"
+fi
+curl -fsS -D "$TMP/cue-multi.headers" -o "$TMP/cue-multi.zip" \
+    "$BASE/api/games/$multi_id/rom"
+check_contains "multi-track cue serves a zip" \
+    "$(cat "$TMP/cue-multi.headers")" 'Content-Type: application/zip'
+printf 'PK' > "$TMP/zip-magic.bin"
+head -c 2 "$TMP/cue-multi.zip" > "$TMP/zip-start.bin"
+if cmp -s "$TMP/zip-start.bin" "$TMP/zip-magic.bin"; then
+    ok "multi-track archive is a zip"
+else
+    bad "multi-track archive is a zip"
+fi
+
 printf '==> version tags\n'
 printf 'GBROM' > "$TMP/roms/gb/Version Test (v1.2).gb"
 curl -fsS -X POST "$BASE/api/scan" >/dev/null

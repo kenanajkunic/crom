@@ -164,4 +164,14 @@ void sanitize_filename(const char *input, char *out, size_t capacity);
 const char *mime_type(const char *path);
 const char *content_type_for_rom(const char *path);
 
+/* ---- zip writer ------------------------------------------------------ */
+
+typedef struct {
+    const char *path;
+    const char *name;
+} zip_entry_t;
+
+int zip_create(const char *output, const zip_entry_t *entries, size_t count,
+               char *error, size_t error_size);
+
 #endif

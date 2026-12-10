@@ -924,6 +924,7 @@ async function loadAll() {
     } else if (state.page === 'search') {
       const input = $('#search-input');
       if (input) input.value = state.filters.q || '';
+      syncSearchClear();
       showSearchChrome();
       renderNav();
       if (state.filters.q) {
@@ -1187,9 +1188,18 @@ function renderChips() {
     chip.append(close);
     container.append(chip);
   }
+  if (chips.length > 1) {
+    const reset = el('button', 'chip-reset', 'Clear all');
+    reset.type = 'button';
+    reset.addEventListener('click', () => setFilters({
+      platform: '', favorite: false, status: '', sort: 'title', q: '',
+    }));
+    container.append(reset);
+  }
 }
 
 function setFilters(patch) {
+  state.page = 'library';
   Object.assign(state.filters, patch);
   const sortSelect = $('#sort');
   if (sortSelect && sortSelect.value !== state.filters.sort)
@@ -1521,7 +1531,7 @@ function renderPlatformsPage() {
     text.append(el('strong', '', platform.name));
     text.append(el('small', '',
       `${platform.count.toLocaleString(UI_LOCALE)} ${platform.count === 1 ? 'game' : 'games'}`));
-    card.append(icon, text);
+    card.append(icon, text, el('span', 'tile-chevron', '›'));
     card.addEventListener('click', () => setFilters({
       platform: platform.slug, favorite: false, status: '', sort: 'title', q: '',
     }));
@@ -1564,7 +1574,7 @@ async function renderCollectionsPage() {
       text.append(el('strong', '', title));
       text.append(el('small', '',
         `${Number(count).toLocaleString(UI_LOCALE)} ${count === 1 ? 'game' : 'games'}`));
-      card.append(iconWrap, text);
+      card.append(iconWrap, text, el('span', 'tile-chevron', '›'));
       card.addEventListener('click', action);
       grid.append(card);
     }
@@ -1580,7 +1590,7 @@ function homeShelf(title, games, onSeeAll) {
   const head = el('div', 'home-shelf-head');
   head.append(el('h2', '', title));
   if (onSeeAll) {
-    const link = el('button', 'home-see-all', 'See all');
+    const link = el('button', 'home-see-all', 'See all ›');
     link.type = 'button';
     link.addEventListener('click', onSeeAll);
     head.append(link);
@@ -1671,6 +1681,7 @@ function setPage(page) {
     state.page = 'search';
     const input = $('#search-input');
     if (input) input.value = state.filters.q || '';
+    syncSearchClear();
     showSearchChrome();
     renderNav();
     if (state.filters.q) {
@@ -3669,10 +3680,32 @@ function setView(view) {
 
 /* ---------- events ---------- */
 
+function syncSearchClear() {
+  const input = $('#search-input');
+  const clear = $('#search-clear');
+  const kbd = $('#search-kbd');
+  const hasValue = Boolean(input && input.value.trim());
+  if (clear) clear.classList.toggle('hidden', !hasValue);
+  if (kbd) kbd.classList.toggle('hidden', hasValue);
+}
+
 function bindEvents() {
   let searchTimer = null;
   const searchInput = $('#search-input');
+  const clearSearch = () => {
+    clearTimeout(searchTimer);
+    searchInput.value = '';
+    state.filters.q = '';
+    state.games = [];
+    state.total = 0;
+    syncSearchClear();
+    showSearchChrome();
+    renderHead();
+    searchInput.focus();
+  };
+  $('#search-clear')?.addEventListener('click', clearSearch);
   searchInput.addEventListener('input', (event) => {
+    syncSearchClear();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       const query = event.target.value.trim();
@@ -3688,6 +3721,11 @@ function bindEvents() {
     }, 240);
   });
   searchInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && searchInput.value) {
+      event.preventDefault();
+      clearSearch();
+      return;
+    }
     if (event.key === 'Enter') {
       clearTimeout(searchTimer);
       state.filters.q = event.target.value.trim();
@@ -3729,13 +3767,7 @@ function bindEvents() {
   $('#empty-action').addEventListener('click', () => {
     if (!state.libraries.length) return openManage();
     if (state.page === 'search') {
-      $('#search-input').value = '';
-      state.filters.q = '';
-      state.games = [];
-      state.total = 0;
-      showSearchChrome();
-      renderHead();
-      $('#search-input').focus();
+      clearSearch();
       return;
     }
     const hasFilters = state.filters.q || state.filters.platform || state.filters.favorite || state.filters.status || state.filters.sort === 'recent';

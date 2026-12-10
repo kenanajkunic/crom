@@ -57,8 +57,9 @@
       <section class="search-page hidden" id="search-page">
         <label class="search">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.35-4.35M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"/></svg>
-          <input id="search-input" type="search" placeholder="Search by title or filename…" autocomplete="off" spellcheck="false">
-          <kbd>/</kbd>
+          <input id="search-input" type="search" placeholder="Search games, systems, or filenames" autocomplete="off" spellcheck="false">
+          <button class="search-clear hidden" id="search-clear" type="button" aria-label="Clear search">×</button>
+          <kbd id="search-kbd">/</kbd>
         </label>
         <p class="search-hint" id="search-hint">Start typing to search your collection.</p>
       </section>
@@ -67,6 +68,7 @@
       <section class="tile-page hidden" id="collections-page"></section>
 
       <div class="toolbar" id="toolbar">
+        <div class="toolbar-left" id="filter-chips"></div>
         <div class="toolbar-right">
           <label class="select-wrap" title="Platform">
             <select id="platform-filter"></select>

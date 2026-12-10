@@ -829,10 +829,10 @@ static int buffer_contains(const unsigned char *data, size_t length,
     return 0;
 }
 
-/* A bare .iso in the library root carries no platform hint. The ISO9660
-   directory area near the start of the image names the console's boot
-   folder, which is enough to tell PSP from PlayStation and Saturn. */
-static const char *sniff_iso_platform(const char *absolute)
+/* A bare disc image in the library root carries no platform hint. The
+   ISO9660 directory area near the start names the console's boot file,
+   which is enough to tell PSP, PS2, PlayStation and Saturn apart. */
+static const char *sniff_disc_platform(const char *absolute)
 {
     enum { SNIFF_BYTES = 1024 * 1024 };
     FILE *file = fopen(absolute, "rb");
@@ -848,6 +848,8 @@ static const char *sniff_iso_platform(const char *absolute)
     const char *platform = NULL;
     if (buffer_contains(buffer, length, "PSP_GAME", 8))
         platform = "psp";
+    else if (buffer_contains(buffer, length, "BOOT2", 5))
+        platform = "ps2";
     else if (buffer_contains(buffer, length, "SYSTEM.CNF", 10))
         platform = "psx";
     else if (buffer_contains(buffer, length, "SEGA SEGASATURN", 15))
@@ -858,9 +860,11 @@ static const char *sniff_iso_platform(const char *absolute)
     return platform;
 }
 
-static int is_iso_image(const char *extension)
+static int is_disc_image(const char *extension)
 {
-    return strcmp(extension, ".iso") == 0;
+    return strcmp(extension, ".iso") == 0 ||
+           strcmp(extension, ".bin") == 0 ||
+           strcmp(extension, ".img") == 0;
 }
 
 static void process_file(scan_context *context, const char *absolute,
@@ -877,16 +881,16 @@ static void process_file(scan_context *context, const char *absolute,
     for (char *p = extension; *p; ++p)
         *p = (char)tolower((unsigned char)*p);
     int has_platform = platform != NULL;
-    /* .iso is generic across disc consoles, so allow a root-level image
+    /* Disc images are generic across consoles, so allow a root-level image
        through to content sniffing instead of dropping it silently. */
     if (!platform_rom_extension(extension, has_platform) &&
-        !(!has_platform && is_iso_image(extension)))
+        !(!has_platform && is_disc_image(extension)))
         return;
     const char *detected_platform = platform;
     if (!detected_platform)
         detected_platform = platform_slug_for_ext(extension);
-    if (!detected_platform && is_iso_image(extension))
-        detected_platform = sniff_iso_platform(absolute);
+    if (!detected_platform && is_disc_image(extension))
+        detected_platform = sniff_disc_platform(absolute);
     if (!detected_platform)
         return;
 

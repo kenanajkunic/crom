@@ -1783,12 +1783,14 @@ function fileExtension(name) {
   return dot >= 0 ? lower.slice(dot) : '';
 }
 
-async function sniffIsoPlatform(file) {
+async function sniffDiscPlatform(file) {
   try {
     const buffer = await file.slice(0, 1024 * 1024).arrayBuffer();
     const text = new TextDecoder('iso-8859-1').decode(new Uint8Array(buffer));
     if (text.includes('PSP_GAME'))
       return 'psp';
+    if (text.includes('BOOT2'))
+      return 'ps2';
     if (text.includes('SYSTEM.CNF'))
       return 'psx';
     if (text.includes('SEGA SEGASATURN'))
@@ -1804,11 +1806,11 @@ async function detectPlatformForFile(file) {
   const candidates = state.extensionMap.get(extension) || [];
   if (candidates.length === 1)
     return { platform: candidates[0], reason: extension };
-  if (extension === '.iso') {
-    const slug = await sniffIsoPlatform(file);
+  if (extension === '.iso' || extension === '.bin' || extension === '.img') {
+    const slug = await sniffDiscPlatform(file);
     const platform = slug && state.platforms.find((entry) => entry.slug === slug);
     if (platform)
-      return { platform, reason: 'ISO contents' };
+      return { platform, reason: 'disc contents' };
   }
   return null;
 }

@@ -498,11 +498,18 @@ check_contains "special characters survive rescan" "$special_detail" \
 
 printf '==> root disc image detection\n'
 printf 'ISO9660..........PSP_GAME/SYSDIR/EBOOT.BIN' > "$TMP/roms/Fake PSP Game.iso"
+printf 'CD001..........SYSTEM.CNF;1..........' > "$TMP/roms/Fake PS1 Game.bin"
+printf 'CD001..........BOOT2=cdrom0:\\SLUS_000.00;1' > "$TMP/roms/Fake PS2 Game.iso"
 curl -fsS -X POST "$BASE/api/scan" >/dev/null
 iso=$(curl -fsS "$BASE/api/games?q=Fake%20PSP")
 check_contains "root ISO detected as PSP" "$iso" '"platform":"psp"'
 check_contains "root ISO core" "$iso" '"core":"psp"'
 check_contains "root ISO title" "$iso" '"title":"Fake PSP Game"'
+ps1=$(curl -fsS "$BASE/api/games?q=Fake%20PS1")
+check_contains "root BIN detected as PSX" "$ps1" '"platform":"psx"'
+check_contains "root BIN title" "$ps1" '"title":"Fake PS1 Game"'
+ps2=$(curl -fsS "$BASE/api/games?q=Fake%20PS2")
+check_contains "root ISO detected as PS2" "$ps2" '"platform":"ps2"'
 
 printf '==> version tags\n'
 printf 'GBROM' > "$TMP/roms/gb/Version Test (v1.2).gb"

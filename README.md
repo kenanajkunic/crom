@@ -94,17 +94,18 @@ Folder aliases are generous: `nes`, `famicom`, `snes`, `super nintendo`,
 `arcade`, and many more are recognised. Files directly in the library root are
 also indexed; their platform is inferred from the extension.
 
-`.iso` is shared by several disc consoles, so a bare ISO in the library root is
-identified from its contents: `PSP_GAME` means PSP, `SYSTEM.CNF` means
-PlayStation, and the Saturn/Dreamcast boot markers are recognised too. Disc
-images that cannot be identified should live in a platform folder (for example
-`psp/`), where the folder name wins.
+Disc images are shared by several consoles, so a bare `.iso`, `.bin` or `.img`
+in the library root is identified from its contents: `PSP_GAME` means PSP,
+`BOOT2` means PlayStation 2, `SYSTEM.CNF` means PlayStation, and the
+Saturn/Dreamcast boot markers are recognised too. Images that cannot be
+identified should live in a platform folder (for example `psp/`), where the
+folder name wins.
 
 The upload dialog detects the platform from the file extension (`.gba`, `.nes`,
-`.sfc`, `.cso`, `.pbp`, `.p8.png`, and so on). For a bare `.iso` it reads the
-first megabyte and sniffs the same disc markers before falling back to the
-platform selector. Archives and cue/bin sets stay manual because the extension
-alone is ambiguous.
+`.sfc`, `.cso`, `.pbp`, `.p8.png`, and so on). For a bare `.iso`, `.bin` or
+`.img` it reads the first megabyte and sniffs the same disc markers before
+falling back to the platform selector. Archives and cue/bin sets stay manual
+because the extension alone is ambiguous.
 
 ### Metadata
 

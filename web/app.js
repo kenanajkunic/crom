@@ -74,6 +74,60 @@ function shortPlatform(slug) {
   return slug.toUpperCase().slice(0, 4);
 }
 
+/* Small monochrome system glyphs. The same set covers the navigation
+   shortcuts and the platform families. */
+const SYSTEM_ICONS = {
+  all: '<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>',
+  favorites: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 16.9 6.6 19.8l1-6.1L3.2 9.4l6.1-.9Z"/>',
+  playing: '<path d="M9 5.5v13l9-6.5Z"/>',
+  recent: '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4.5v4h4"/><path d="M12 8v4.5l3 1.8"/>',
+  handheld: '<rect x="7" y="3" width="10" height="18" rx="1.6"/><rect x="9.5" y="6" width="5" height="4.5" rx=".5"/><path d="M11 14.5v3M9.5 16h3"/><circle cx="15.3" cy="14.7" r=".7"/><circle cx="15.3" cy="17.3" r=".7"/>',
+  wide: '<rect x="2.5" y="7" width="19" height="10" rx="2"/><rect x="7" y="9" width="10" height="6" rx=".5"/><path d="M4.7 12h1.6M5.5 11.2v1.6"/><circle cx="18.6" cy="11.5" r=".6"/><circle cx="18.6" cy="13.5" r=".6"/>',
+  psp: '<rect x="2" y="7" width="20" height="10" rx="2"/><rect x="8" y="9" width="8" height="6" rx=".5"/><circle cx="5.2" cy="12" r="1"/><circle cx="18.8" cy="11.5" r=".6"/><circle cx="18.8" cy="13.5" r=".6"/>',
+  clamshell: '<rect x="4" y="3" width="16" height="8" rx="1.2"/><rect x="4" y="13" width="16" height="8" rx="1.2"/><path d="M9 11h6"/>',
+  cartridge: '<path d="M7 3h10v4l-2 2v12H9V9L7 7Z"/><path d="M10 13h4M10 16h4"/>',
+  disc: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="1.6"/><path d="M6.3 8.3A8 8 0 0 1 10 5.8"/>',
+  arcade: '<circle cx="12" cy="6.5" r="2.4"/><path d="M12 8.9v5.6M9 20h6M10 14.5h4"/>',
+  console: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 15h8"/><circle cx="17.5" cy="9.5" r=".7"/>',
+  computer: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M9 20h6M12 16v4"/>',
+  hybrid: '<rect x="7.5" y="3" width="9" height="18" rx="1.4"/><rect x="2.5" y="6" width="3" height="12" rx="1"/><rect x="18.5" y="6" width="3" height="12" rx="1"/><path d="M10.5 6.5h3"/>',
+  goggles: '<path d="M4 8h16v8H4z"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="12" r="2"/>',
+  generic: '<path d="M7 3h10v4l-2 2v12H9V9L7 7Z"/><path d="M10 13h4M10 16h4"/>',
+};
+
+const PLATFORM_ICONS = {
+  nes: 'cartridge', snes: 'cartridge', n64: 'cartridge', gc: 'disc',
+  wii: 'disc', wiiu: 'disc', switch: 'hybrid',
+  gb: 'handheld', gbc: 'handheld', gba: 'wide', nds: 'clamshell',
+  n3ds: 'clamshell', vb: 'goggles',
+  sms: 'cartridge', genesis: 'cartridge', gamegear: 'wide', segacd: 'disc',
+  saturn: 'disc', dreamcast: 'disc',
+  psx: 'disc', ps2: 'disc', ps3: 'disc', psp: 'psp', psvita: 'psp',
+  xbox: 'console', xbox360: 'console',
+  atari2600: 'cartridge', atari5200: 'cartridge', atari7800: 'cartridge',
+  lynx: 'wide', jaguar: 'cartridge',
+  pcengine: 'cartridge', pcfx: 'disc', neogeo: 'arcade',
+  neogeocd: 'disc', arcade: 'arcade',
+  c64: 'computer', amiga: 'computer', atarist: 'computer', dos: 'computer',
+  scummvm: 'computer',
+  wonderswan: 'wide', ngp: 'wide', coleco: 'cartridge',
+  intellivision: 'cartridge', vectrex: 'console', '3do': 'disc',
+  amstradcpc: 'computer', zxspectrum: 'computer', msx: 'computer',
+  x68000: 'computer', apple2: 'computer', pico8: 'cartridge',
+  gameandwatch: 'handheld', pokemini: 'handheld', supervision: 'handheld',
+};
+
+function systemIcon(key) {
+  const kind = SYSTEM_ICONS[key]
+    ? key
+    : (PLATFORM_ICONS[key] || 'generic');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.innerHTML = SYSTEM_ICONS[kind];
+  return svg;
+}
+
 function gradientIndex(slug) {
   let hash = 0;
   for (const ch of slug || 'rom') hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
@@ -862,7 +916,9 @@ function renderStats() {
 function navItem(icon, name, count, active, onClick) {
   const button = el('button', `nav-item${active ? ' active' : ''}`);
   button.type = 'button';
-  button.append(el('span', 'nav-icon', icon));
+  const iconWrap = el('span', 'nav-icon');
+  iconWrap.append(systemIcon(icon));
+  button.append(iconWrap);
   button.append(el('span', 'nav-name', name));
   if (count !== null && count !== undefined) button.append(el('span', 'nav-count', count.toLocaleString(UI_LOCALE)));
   button.addEventListener('click', onClick);
@@ -873,14 +929,14 @@ function renderNav() {
   const filters = state.filters;
   const main = $('#nav-main');
   main.replaceChildren();
-  main.append(navItem('ALL', 'All games', state.platforms.reduce((n, p) => n + p.count, 0),
+  main.append(navItem('all', 'All games', state.platforms.reduce((n, p) => n + p.count, 0),
     !filters.platform && !filters.favorite && !filters.status && filters.sort !== 'recent',
     () => setFilters({ platform: '', favorite: false, status: '', sort: 'title' })));
-  main.append(navItem('★', 'Favorites', state.favorites || 0, filters.favorite,
+  main.append(navItem('favorites', 'Favorites', state.favorites || 0, filters.favorite,
     () => setFilters({ platform: '', favorite: true, status: '', sort: 'title' })));
-  main.append(navItem('▶', 'Playing', state.playing || 0, filters.status === 'playing',
+  main.append(navItem('playing', 'Playing', state.playing || 0, filters.status === 'playing',
     () => setFilters({ platform: '', favorite: false, status: 'playing', sort: 'recent' })));
-  main.append(navItem('↺', 'Recently played', null, filters.sort === 'recent' && !filters.favorite && !filters.status && !filters.platform,
+  main.append(navItem('recent', 'Recently played', null, filters.sort === 'recent' && !filters.favorite && !filters.status && !filters.platform,
     () => setFilters({ platform: '', favorite: false, status: '', sort: 'recent' })));
 
   const platforms = $('#nav-platforms');
@@ -896,7 +952,7 @@ function renderNav() {
     return;
   }
   for (const platform of withGames) {
-    platforms.append(navItem(shortPlatform(platform.slug), platform.name, platform.count,
+    platforms.append(navItem(platform.slug, platform.name, platform.count,
       state.filters.platform === platform.slug,
       () => setFilters({ platform: platform.slug, favorite: false, status: '', sort: 'title' })));
   }
@@ -994,6 +1050,7 @@ function artElement(game) {
 
 function cardMeta(game) {
   const meta = el('p', 'card-meta');
+  meta.append(systemIcon(game.platform));
   const bits = [shortPlatform(game.platform)];
   if (game.year) bits.push(String(game.year));
   if (game.region) bits.push(game.region);
@@ -1121,7 +1178,11 @@ function renderList() {
     main.append(el('div', 'row-meta', metaBits.join(' · ')));
     row.append(main);
 
-    row.append(el('div', 'row-cell platform', platformName(game.platform)));
+    const platformCell = el('div', 'row-cell platform');
+    platformCell.title = platformName(game.platform);
+    platformCell.append(systemIcon(game.platform),
+      document.createTextNode(platformName(game.platform)));
+    row.append(platformCell);
     row.append(el('div', 'row-cell year', game.year ? String(game.year) : '—'));
     row.append(el('div', 'row-cell status', STATUS_LABELS[game.status] || 'Not played'));
 

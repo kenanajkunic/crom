@@ -107,21 +107,13 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   color: var(--text);
 }
 .nav-item .nav-icon {
-  width: 24px; height: 24px; flex: 0 0 24px;
+  width: 22px; height: 22px; flex: 0 0 22px;
   display: grid; place-items: center;
-  border-radius: 3px;
-  border: 1px solid var(--line);
-  background: transparent;
   color: var(--dim);
-  font-family: var(--mono);
-  font-size: 8px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
 }
-.nav-item.active .nav-icon {
-  border-color: rgba(228, 87, 46, 0.4);
-  color: var(--accent);
-}
+.nav-item .nav-icon svg { width: 16px; height: 16px; }
+.nav-item:hover .nav-icon { color: var(--muted); }
+.nav-item.active .nav-icon { color: var(--accent); }
 .nav-item .nav-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .nav-item .nav-count { font-family: var(--mono); font-size: 10px; color: var(--dim); }
 .nav-item.active .nav-count { color: var(--muted); }
@@ -432,6 +424,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   overflow: hidden; white-space: nowrap;
 }
 .card-meta .dot { opacity: 0.5; }
+.card-meta svg { width: 12px; height: 12px; flex: 0 0 12px; color: var(--muted); }
 
 /* ---------- list ---------- */
 .game-list { margin-top: 14px; border-top: 1px solid var(--line); }
@@ -477,6 +470,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   font-family: var(--mono); font-size: 10px; color: var(--muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.row-cell.platform { display: flex; align-items: center; gap: 6px; }
+.row-cell.platform svg { width: 13px; height: 13px; flex: 0 0 13px; color: var(--dim); }
 .row-cell.status { text-transform: uppercase; letter-spacing: 0.05em; font-size: 8.5px; }
 .row-actions { display: flex; justify-content: flex-end; gap: 4px; opacity: 0; }
 .game-row:hover .row-actions, .game-row:focus-within .row-actions { opacity: 1; }

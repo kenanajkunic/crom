@@ -21,18 +21,22 @@ find_free_port() {
 
 PORT=${CROM_TEST_PORT:-$(find_free_port 18298)}
 AUTH_PORT=$(find_free_port $((PORT + 1)))
+WATCH_PORT=$(find_free_port $((AUTH_PORT + 1)))
 BASE="http://127.0.0.1:$PORT"
 AUTH_BASE="http://127.0.0.1:$AUTH_PORT"
+WATCH_BASE="http://127.0.0.1:$WATCH_PORT"
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/crom-smoke.XXXXXX")
 SERVER_PID=
 AUTH_PID=
+WATCH_PID=
 PASS=0
 FAIL=0
 
 cleanup() {
     [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true
     [ -n "$AUTH_PID" ] && kill "$AUTH_PID" 2>/dev/null || true
+    [ -n "$WATCH_PID" ] && kill "$WATCH_PID" 2>/dev/null || true
     wait 2>/dev/null || true
     rm -rf "$TMP"
 }
@@ -126,7 +130,7 @@ XML
 printf '==> starting crom\n'
 XDG_STATE_HOME="$TMP/state" XDG_CONFIG_HOME="$TMP/config" \
     ./build/crom --library "Smoke=$TMP/roms" --host 127.0.0.1 \
-    --port "$PORT" >"$TMP/server.log" 2>&1 &
+    --port "$PORT" --no-watch >"$TMP/server.log" 2>&1 &
 SERVER_PID=$!
 
 if ! wait_for_server "$BASE" "$SERVER_PID" ||
@@ -247,6 +251,16 @@ curl -fsS -X POST "$BASE/api/games/1/user?play=1" >/dev/null
 detail=$(curl -fsS "$BASE/api/games/1")
 check_contains "play count" "$detail" '"playCount":1'
 
+printf '==> play time\n'
+curl -fsS -X POST "$BASE/api/games/1/user?seconds=90" >/dev/null
+curl -fsS -X POST "$BASE/api/games/1/user?seconds=30" >/dev/null
+detail=$(curl -fsS "$BASE/api/games/1")
+check_contains "play time accumulated" "$detail" '"playSeconds":120'
+curl -fsS -X POST "$BASE/api/games/1/user?seconds=-5" >/dev/null
+curl -fsS -X POST "$BASE/api/games/1/user?seconds=100000" >/dev/null
+detail=$(curl -fsS "$BASE/api/games/1")
+check_contains "play time clamped" "$detail" '"playSeconds":86520'
+
 filtered=$(curl -fsS "$BASE/api/games?favorite=1")
 check_contains "favorite filter" "$filtered" '"total":1'
 filtered=$(curl -fsS "$BASE/api/games?q=zelda")
@@ -328,6 +342,59 @@ if cmp -s "$TMP/save.bin" "$TMP/save-expected.bin"; then
 else
     bad "save download"
 fi
+
+printf '==> save history\n'
+printf 'SAVEDATA456' | curl -fsS -X POST --data-binary @- \
+    "$BASE/api/games/1/saves?kind=save&filename=smoke.srm" >/dev/null
+versions=$(curl -fsS "$BASE/api/games/1/saves/save/smoke.srm?versions=1")
+check_contains "save version listed" "$versions" '"version":'
+version=$(printf '%s' "$versions" |
+    sed -n 's/.*"version":\([0-9][0-9]*\).*/\1/p' | head -n 1)
+if [ -n "$version" ]; then
+    ok "save version extracted"
+else
+    bad "save version extracted"
+fi
+curl -fsS -o "$TMP/save-version.bin" \
+    "$BASE/api/games/1/saves/save/smoke.srm?version=$version"
+printf 'SAVEDATA123' > "$TMP/save-version-expected.bin"
+if cmp -s "$TMP/save-version.bin" "$TMP/save-version-expected.bin"; then
+    ok "old save version downloadable"
+else
+    bad "old save version downloadable"
+fi
+check_status "save version restore" 200 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+        "$BASE/api/games/1/saves/save/smoke.srm?restore=$version")"
+curl -fsS -o "$TMP/save-restored.bin" \
+    "$BASE/api/games/1/saves/save/smoke.srm"
+if cmp -s "$TMP/save-restored.bin" "$TMP/save-expected.bin"; then
+    ok "save version restored"
+else
+    bad "save version restored"
+fi
+curl -fsS -X DELETE "$BASE/api/games/1/saves/save/smoke.srm" >/dev/null
+check_status "save history deleted with save" 404 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' \
+        "$BASE/api/games/1/saves/save/smoke.srm?versions=1")"
+printf 'SAVEDATA123' | curl -fsS -X POST --data-binary @- \
+    "$BASE/api/games/1/saves?kind=save&filename=smoke.srm" >/dev/null
+
+printf '==> save retention\n'
+version=1
+while [ "$version" -le 12 ]; do
+    printf 'VERSION%s' "$version" | curl -fsS -X POST --data-binary @- \
+        "$BASE/api/games/1/saves?kind=save&filename=smoke.srm" >/dev/null
+    version=$((version + 1))
+done
+versions=$(curl -fsS "$BASE/api/games/1/saves/save/smoke.srm?versions=1")
+count=$(printf '%s' "$versions" | grep -o '"version":' | wc -l | tr -d ' ')
+check_status "save history capped" 10 "$count"
+printf 'VERSION12' | curl -fsS -X POST --data-binary @- \
+    "$BASE/api/games/1/saves?kind=save&filename=smoke.srm" >/dev/null
+versions=$(curl -fsS "$BASE/api/games/1/saves/save/smoke.srm?versions=1")
+count=$(printf '%s' "$versions" | grep -o '"version":' | wc -l | tr -d ' ')
+check_status "identical save not versioned" 10 "$count"
 
 check_status "save traversal rejected" 400 \
     "$(curl -sS -o /dev/null -w '%{http_code}' \
@@ -569,6 +636,52 @@ else
     ls -la "$TMP/roms/gb"
 fi
 
+printf '==> watcher\n'
+mkdir -p "$TMP/watch/roms/nes"
+XDG_STATE_HOME="$TMP/watch-state" XDG_CONFIG_HOME="$TMP/watch-config" \
+    ./build/crom --library "Watch=$TMP/watch/roms" --host 127.0.0.1 \
+    --port "$WATCH_PORT" --watch=1 >"$TMP/watch.log" 2>&1 &
+WATCH_PID=$!
+
+if ! wait_for_server "$WATCH_BASE" "$WATCH_PID"; then
+    bad "watch server started"
+    cat "$TMP/watch.log"
+else
+    ok "watch server started"
+    printf 'WATCHROM' > "$TMP/watch/roms/nes/Watched.nes"
+    watched=0
+    tries=0
+    while [ "$tries" -lt 40 ]; do
+        watched=$(curl -fsS "$WATCH_BASE/api/games?q=Watched" |
+            sed -n 's/.*"total":\([0-9][0-9]*\).*/\1/p')
+        [ "$watched" = "1" ] && break
+        sleep 0.25
+        tries=$((tries + 1))
+    done
+    if [ "$watched" = "1" ]; then
+        ok "watcher indexes new file"
+    else
+        bad "watcher indexes new file"
+    fi
+    rm "$TMP/watch/roms/nes/Watched.nes"
+    watched=1
+    tries=0
+    while [ "$tries" -lt 40 ]; do
+        watched=$(curl -fsS "$WATCH_BASE/api/games?q=Watched" |
+            sed -n 's/.*"total":\([0-9][0-9]*\).*/\1/p')
+        [ "$watched" = "0" ] && break
+        sleep 0.25
+        tries=$((tries + 1))
+    done
+    if [ "$watched" = "0" ]; then
+        ok "watcher removes deleted file"
+    else
+        bad "watcher removes deleted file"
+    fi
+fi
+stop_pid "$WATCH_PID"
+WATCH_PID=
+
 printf '==> static files\n'
 check_status "index served" 200 \
     "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/")"
@@ -576,6 +689,8 @@ check_status "play page served" 200 \
     "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/play/1")"
 check_status "play script served" 200 \
     "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/play.js")"
+check_status "platform icon served" 200 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/icons/platforms/nes.svg")"
 check_status "path traversal rejected" 404 \
     "$(curl -sS -o /dev/null -w '%{http_code}' "$BASE/../Makefile")"
 check_contains "scripts revalidate" "$(curl -sSI "$BASE/app.js")" \
@@ -584,7 +699,8 @@ check_contains "scripts revalidate" "$(curl -sSI "$BASE/app.js")" \
 printf '==> authentication\n'
 XDG_STATE_HOME="$TMP/state" XDG_CONFIG_HOME="$TMP/config" \
     ./build/crom --library "Smoke=$TMP/roms" --host 127.0.0.1 \
-    --port "$AUTH_PORT" --password secret >"$TMP/auth.log" 2>&1 &
+    --port "$AUTH_PORT" --password secret --no-watch \
+    >"$TMP/auth.log" 2>&1 &
 AUTH_PID=$!
 
 if ! wait_for_server "$AUTH_BASE" "$AUTH_PID" ||

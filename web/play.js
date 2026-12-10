@@ -18,6 +18,11 @@ const status = {
   uploadFile: null,
   played: false,
   bios: null,
+  playActive: false,
+  playStarted: 0,
+  playSeconds: 0,
+  playReported: 0,
+  playTimer: null,
 };
 
 function el(tag, className, text) {
@@ -54,6 +59,17 @@ function formatDate(seconds) {
     month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
     hour12: false,
   });
+}
+
+function formatDuration(seconds) {
+  const total = Math.round(seconds || 0);
+  if (total <= 0) return '';
+  if (total < 60) return '<1m';
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.round((total % 3600) / 60);
+  if (hours && minutes) return `${hours}h ${minutes}m`;
+  if (hours) return `${hours}h`;
+  return `${minutes}m`;
 }
 
 async function api(path, options = {}) {
@@ -116,6 +132,8 @@ function renderHeader() {
   if (game.developer) meta.push(game.developer);
   if (game.year) meta.push(String(game.year));
   if (game.size) meta.push(formatSize(game.size));
+  const played = formatDuration(game.playSeconds);
+  if (played) meta.push(`${played} played`);
   $('#side-meta').textContent = meta.join(' · ');
 
   const cover = $('#side-cover');
@@ -198,6 +216,11 @@ function renderSaves() {
       load.addEventListener('click', () => restoreSave(save));
       actions.append(load);
     }
+    const history = el('button', '', '↶');
+    history.type = 'button';
+    history.title = 'Save history';
+    history.addEventListener('click', () => toggleSaveHistory(save, row));
+    actions.append(history);
     const download = el('a', '', '↓');
     download.href = saveUrl(save);
     download.title = 'Download';
@@ -267,6 +290,7 @@ function installHooks() {
     $('#sync-now').disabled = !status.config.writes;
     setStatus(status.config.writes ? 'Saves sync to this machine' : 'Writes are disabled for this client');
     markPlayed();
+    startPlayClock();
   };
 
   window.EJS_onSaveState = function (payload) {
@@ -469,28 +493,90 @@ async function autosave() {
   }
 }
 
-async function restoreSave(save) {
+function applySaveBytes(save, bytes) {
   const mgr = manager();
-  if (!mgr) {
-    toast('The emulator is not ready yet', 'error');
-    return;
+  if (!mgr) throw new Error('The emulator is not ready yet');
+  if (save.kind === 'state') {
+    if (!mgr.loadState) throw new Error('this core does not support save states');
+    mgr.loadState(bytes);
+  } else {
+    const path = mgr.getSaveFilePath();
+    mgr.FS.writeFile(path, bytes);
+    if (mgr.loadSaveFiles) mgr.loadSaveFiles();
   }
+}
+
+async function restoreSave(save) {
   try {
     const response = await fetch(saveUrl(save), { credentials: 'same-origin' });
     if (!response.ok) throw new Error('could not download save');
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (save.kind === 'state') {
-      if (!mgr.loadState) throw new Error('this core does not support save states');
-      mgr.loadState(bytes);
-      setStatus(`Loaded ${save.filename}`);
-      toast('Save state loaded', 'success');
-    } else {
-      const path = mgr.getSaveFilePath();
-      mgr.FS.writeFile(path, bytes);
-      if (mgr.loadSaveFiles) mgr.loadSaveFiles();
-      setStatus(`Restored ${save.filename}`);
-      toast('Save RAM restored — restart the game if it does not apply immediately', 'success');
+    applySaveBytes(save, bytes);
+    setStatus(`Loaded ${save.filename}`);
+    toast(save.kind === 'state'
+      ? 'Save state loaded'
+      : 'Save RAM restored — restart the game if it does not apply immediately',
+    'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
+function versionUrl(save, version) {
+  return `${saveUrl(save)}?version=${version}`;
+}
+
+async function toggleSaveHistory(save, row) {
+  const next = row.nextElementSibling;
+  if (next && next.classList.contains('save-history')) {
+    next.remove();
+    return;
+  }
+  const panel = el('div', 'save-history');
+  panel.append(el('p', 'side-note', 'Loading history…'));
+  row.after(panel);
+  try {
+    const data = await api(`${saveUrl(save)}?versions=1`);
+    const versions = data && Array.isArray(data.versions) ? data.versions : [];
+    panel.replaceChildren();
+    if (!versions.length) {
+      panel.append(el('p', 'side-note',
+        'No earlier versions yet. One is kept each time this file changes.'));
+      return;
     }
+    for (const version of versions) {
+      const item = el('div', 'history-row');
+      item.append(el('span', 'history-date', formatDate(version.version)));
+      item.append(el('span', 'history-size', formatSize(version.size)));
+      const restore = el('button', '', 'Restore');
+      restore.type = 'button';
+      restore.addEventListener('click', () => restoreSaveVersion(save, version));
+      item.append(restore);
+      const link = el('a', '', '↓');
+      link.href = versionUrl(save, version.version);
+      link.title = 'Download this version';
+      item.append(link);
+      panel.append(item);
+    }
+  } catch (error) {
+    panel.replaceChildren(el('p', 'side-note', error.message));
+  }
+}
+
+async function restoreSaveVersion(save, version) {
+  if (!confirm(`Restore the version from ${formatDate(version.version)}? The current file is kept in history.`))
+    return;
+  try {
+    await api(`${saveUrl(save)}?restore=${version.version}`, { method: 'POST' });
+    await refreshSaves();
+    const response = await fetch(versionUrl(save, version.version), {
+      credentials: 'same-origin',
+    });
+    if (!response.ok) throw new Error('could not download save version');
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    applySaveBytes(save, bytes);
+    setStatus(`Restored ${save.filename} from ${formatDate(version.version)}`);
+    toast('Earlier version restored', 'success');
   } catch (error) {
     toast(error.message, 'error');
   }
@@ -558,6 +644,38 @@ function bindUpload() {
 
 /* ---------- lifecycle ---------- */
 
+function playTick(force) {
+  if (!status.playStarted) return;
+  const now = Date.now();
+  if (force || document.visibilityState === 'visible')
+    status.playSeconds += (now - status.playStarted) / 1000;
+  status.playStarted = now;
+}
+
+/* Report only whole seconds so repeated ticks do not drift, and use a beacon
+   on unload so closing the tab still records the session. */
+function flushPlayTime(force) {
+  playTick(Boolean(force));
+  const seconds = Math.floor(status.playSeconds - status.playReported);
+  if (seconds <= 0 || !status.config.writes) return;
+  status.playReported += seconds;
+  const url = `/api/games/${gameId}/user?seconds=${seconds}`;
+  if (navigator.sendBeacon)
+    navigator.sendBeacon(url, new Blob([]));
+  else
+    fetch(url, {
+      method: 'POST', keepalive: true, credentials: 'same-origin',
+    }).catch(() => {});
+}
+
+function startPlayClock() {
+  if (status.playStarted) return;
+  status.playActive = true;
+  status.playStarted = Date.now();
+  if (status.playTimer) clearInterval(status.playTimer);
+  status.playTimer = setInterval(() => flushPlayTime(false), 30000);
+}
+
 function bindEvents() {
   bindUpload();
   $('#sync-now').addEventListener('click', syncNow);
@@ -565,8 +683,18 @@ function bindEvents() {
     if (event.target.checked) toast('Autosave enabled');
     else toast('Autosave disabled');
   });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      flushPlayTime(true);
+      status.playStarted = 0;
+    } else if (status.playActive && !status.playStarted) {
+      status.playStarted = Date.now();
+    }
+  });
   window.addEventListener('pagehide', () => {
+    flushPlayTime(true);
     if (status.autosaveTimer) clearInterval(status.autosaveTimer);
+    if (status.playTimer) clearInterval(status.playTimer);
   });
 }
 

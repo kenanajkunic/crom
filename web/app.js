@@ -131,7 +131,28 @@ function indexPlatformExtensions() {
   state.extensionMap = map;
 }
 
-function systemIcon(key) {
+const PLATFORM_ICON_FILES = {
+  '3do': '3do.svg', amiga: 'amiga.svg', amstradcpc: 'amstradcpc.svg',
+  apple2: 'apple2.svg', arcade: 'arcade.svg', atari2600: 'atari2600.svg',
+  atari5200: 'atari5200.ico', atari7800: 'atari7800.svg',
+  atarist: 'atarist.svg', c64: 'c64.ico', coleco: 'coleco.ico',
+  dos: 'dos.ico', dreamcast: 'dreamcast.svg', gameandwatch: 'gameandwatch.ico',
+  gamegear: 'gamegear.svg', gb: 'gb.svg', gba: 'gba.svg', gbc: 'gbc.svg',
+  gc: 'gc.svg', genesis: 'genesis.svg', intellivision: 'intellivision.svg',
+  jaguar: 'jaguar.svg', lynx: 'lynx.svg', msx: 'msx.ico', n3ds: 'n3ds.svg',
+  n64: 'n64.svg', nds: 'nds.svg', neogeo: 'neogeo.svg',
+  neogeocd: 'neogeocd.ico', nes: 'nes.svg', ngp: 'ngp.ico',
+  pcengine: 'pcengine.ico', pcfx: 'pcfx.ico', pico8: 'pico8.ico',
+  pokemini: 'pokemini.ico', ps2: 'ps2.svg', ps3: 'ps3.svg',
+  psp: 'psp.svg', psvita: 'psvita.ico', psx: 'psx.svg',
+  saturn: 'saturn.ico', scummvm: 'scummvm.ico', segacd: 'segacd.ico',
+  sms: 'sms.ico', snes: 'snes.svg', supervision: 'supervision.ico',
+  switch: 'switch.svg', vb: 'vb.ico', vectrex: 'vectrex.ico', wii: 'wii.svg',
+  wiiu: 'wiiu.svg', wonderswan: 'wonderswan.svg', x68000: 'x68000.ico',
+  xbox: 'xbox.svg', xbox360: 'xbox360.svg', zxspectrum: 'zxspectrum.ico',
+};
+
+function svgSystemIcon(key) {
   const kind = SYSTEM_ICONS[key]
     ? key
     : (PLATFORM_ICONS[key] || 'generic');
@@ -140,6 +161,19 @@ function systemIcon(key) {
   svg.setAttribute('aria-hidden', 'true');
   svg.innerHTML = SYSTEM_ICONS[kind];
   return svg;
+}
+
+function systemIcon(key) {
+  const file = PLATFORM_ICON_FILES[key];
+  if (!file) return svgSystemIcon(key);
+  const image = el('img', 'platform-art');
+  image.src = `/icons/platforms/${file}`;
+  image.alt = '';
+  image.loading = 'lazy';
+  image.addEventListener('error', () => {
+    image.replaceWith(svgSystemIcon(key));
+  }, { once: true });
+  return image;
 }
 
 function gradientIndex(slug) {
@@ -737,6 +771,17 @@ function formatDate(seconds) {
   });
 }
 
+function formatDuration(seconds) {
+  const total = Math.round(seconds || 0);
+  if (total <= 0) return '';
+  if (total < 60) return '<1m';
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.round((total % 3600) / 60);
+  if (hours && minutes) return `${hours}h ${minutes}m`;
+  if (hours) return `${hours}h`;
+  return `${minutes}m`;
+}
+
 function formatDateTime(seconds) {
   if (!seconds) return '';
   return new Date(seconds * 1000).toLocaleString(UI_LOCALE, {
@@ -1018,7 +1063,16 @@ function setFilters(patch) {
 
 function placeholder(game) {
   const box = el('div', `placeholder ${gradientClass(game.platform)}`);
-  box.append(el('span', 'mono-mark', monogram(game)));
+  const file = PLATFORM_ICON_FILES[game.platform];
+  if (file) {
+    const image = el('img', 'placeholder-art');
+    image.src = `/icons/platforms/${file}`;
+    image.alt = '';
+    image.loading = 'lazy';
+    box.append(image);
+  } else {
+    box.append(el('span', 'mono-mark', monogram(game)));
+  }
   box.append(el('span', 'placeholder-name', game.platform ? platformName(game.platform) : 'ROM'));
   return box;
 }
@@ -1588,6 +1642,7 @@ function renderDrawer(game) {
     drawerMetaCell('Region', game.region),
     drawerMetaCell('File size', formatSize(game.size)),
     drawerMetaCell('Last played', game.lastPlayed ? formatDate(game.lastPlayed) : null),
+    drawerMetaCell('Time played', formatDuration(game.playSeconds) || null),
     drawerMetaCell('Play count', game.playCount ? String(game.playCount) : null),
   ].filter(Boolean);
   for (const cell of cells) grid.append(cell);

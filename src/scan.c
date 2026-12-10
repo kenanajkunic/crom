@@ -808,6 +808,91 @@ static int skip_directory(const char *name)
     return 0;
 }
 
+static int watcher_skip_directory(const char *name)
+{
+    static const char *skipped[] = {
+        "bios", "saves", "states", "system", "node_modules", "__macosx",
+        "lost+found", "$recycle.bin", "system volume information", ".git",
+        ".svn", ".hg", ".stfolder", ".cache", ".trash", ".spotlight-v100",
+        ".fseventsd",
+    };
+    for (size_t i = 0; i < sizeof(skipped) / sizeof(skipped[0]); ++i)
+        if (strcasecmp(name, skipped[i]) == 0)
+            return 1;
+    return 0;
+}
+
+static void signature_mix(uint64_t *hash, const void *data, size_t length)
+{
+    const unsigned char *bytes = data;
+    for (size_t i = 0; i < length; ++i) {
+        *hash ^= bytes[i];
+        *hash *= 1099511628211ULL;
+    }
+}
+
+static void signature_directory(const char *absolute, uint64_t *hash,
+                                int depth, int *failed)
+{
+    if (*failed || depth > 32)
+        return;
+    struct dirent **entries = NULL;
+    int count = scandir(absolute, &entries, NULL, alphasort);
+    if (count < 0) {
+        *failed = 1;
+        return;
+    }
+    for (int i = 0; i < count && !*failed; ++i) {
+        const char *name = entries[i]->d_name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 ||
+            name[0] == '.') {
+            free(entries[i]);
+            continue;
+        }
+        char path[CROM_PATH_MAX];
+        int written = snprintf(path, sizeof(path), "%s/%s", absolute, name);
+        if (written < 0 || (size_t)written >= sizeof(path)) {
+            free(entries[i]);
+            continue;
+        }
+        struct stat info;
+        if (lstat(path, &info) != 0) {
+            free(entries[i]);
+            continue;
+        }
+        if (S_ISDIR(info.st_mode)) {
+            if (watcher_skip_directory(name)) {
+                free(entries[i]);
+                continue;
+            }
+            signature_mix(hash, "D", 1);
+            signature_mix(hash, path, strlen(path));
+            signature_mix(hash, &info.st_mtime, sizeof(info.st_mtime));
+            signature_directory(path, hash, depth + 1, failed);
+        } else if (S_ISREG(info.st_mode)) {
+            signature_mix(hash, "F", 1);
+            signature_mix(hash, path, strlen(path));
+            signature_mix(hash, &info.st_mtime, sizeof(info.st_mtime));
+            signature_mix(hash, &info.st_size, sizeof(info.st_size));
+        }
+        free(entries[i]);
+    }
+    free(entries);
+}
+
+int scan_library_signature(const char *root, unsigned long long *signature)
+{
+    uint64_t hash = 1469598103934665603ULL;
+    int failed = 0;
+    signature_mix(&hash, root, strlen(root));
+    signature_directory(root, &hash, 0, &failed);
+    if (failed)
+        return -1;
+    if (signature)
+        *signature = (unsigned long long)hash;
+    return 0;
+}
+
 static int has_sibling(const char *absolute_dir, const char *stem,
                        const char *extension)
 {

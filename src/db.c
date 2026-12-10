@@ -1045,7 +1045,8 @@ static int valid_status(const char *status)
 
 int db_update_user(crom_db *database, long game_id, const char *favorite,
                    const char *status, const char *rating, const char *notes,
-                   int mark_played, char *error, size_t error_size)
+                   int mark_played, long play_seconds, char *error,
+                   size_t error_size)
 {
     if (!db_game_exists(database, game_id)) {
         set_error(error, error_size, "game not found");
@@ -1120,6 +1121,19 @@ int db_update_user(crom_db *database, long game_id, const char *favorite,
             return -1;
         sqlite3_bind_int64(statement, 1, (sqlite3_int64)time(NULL));
         sqlite3_bind_int64(statement, 2, game_id);
+        sqlite3_step(statement);
+        sqlite3_finalize(statement);
+    }
+    if (play_seconds > 0) {
+        sqlite3_stmt *statement = NULL;
+        if (sqlite3_prepare_v2(database->db,
+                "UPDATE user_data SET play_seconds=play_seconds+?1,"
+                "last_played=?2 WHERE game_id=?3", -1, &statement, NULL) !=
+            SQLITE_OK)
+            return -1;
+        sqlite3_bind_int64(statement, 1, (sqlite3_int64)play_seconds);
+        sqlite3_bind_int64(statement, 2, (sqlite3_int64)time(NULL));
+        sqlite3_bind_int64(statement, 3, game_id);
         sqlite3_step(statement);
         sqlite3_finalize(statement);
     }

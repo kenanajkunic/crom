@@ -62,14 +62,23 @@ Command-line options:
 --username NAME          Basic auth username (default crom)
 --web-root PATH          web assets directory (default web)
 --no-scan                do not scan libraries at startup
+--watch[=SECONDS]        rescan when library files change (default 15)
+--no-watch               disable the library watcher
 --allow-remote-writes    permit uploads/scans from non-loopback clients
 --help
 ```
+
+The watcher is on by default. It fingerprints library directories and files
+and triggers a rescan when something is added, removed or replaced, so copying
+a ROM into the library is enough. Set `CROM_WATCH_SECONDS` to change the
+interval, or to `0` to disable it. The file signature walk is cheap; a large
+library costs one `stat` per entry every interval.
 
 Equivalent environment variables:
 
 - `CROM_PASSWORD`, `CROM_USERNAME` — enable/configure Basic auth
 - `CROM_ALLOW_REMOTE_WRITES=1` — allow writes from non-loopback clients
+- `CROM_WATCH_SECONDS=N` — watcher interval in seconds (`0` disables)
 
 ## Library layout
 
@@ -229,6 +238,20 @@ newest state file is offered to EmulatorJS when a game starts. The sidebar on
 the player page also lets you upload, download, load and delete save files
 manually.
 
+When an upload changes an existing save, crom keeps the previous file under
+`<kind>/.history/<filename>.<timestamp>`. The ten most recent versions per file
+are retained; identical autosaves are ignored. Use the ↶ button next to a save
+to list earlier versions, download one, or restore it. Restoring also keeps the
+file it replaces, so a restore can be undone.
+
+The player tracks active play time and reports it in small batches plus on
+unload. The detail drawer shows the total and the last played date; no time is
+counted while the tab is hidden.
+
+Platform icons live in `web/icons/platforms/` and are covered by
+`web/icons/ATTRIBUTIONS`. Platforms without a shipped icon still use the
+built-in monochrome glyph set.
+
 ## State and configuration
 
 - Database: `$XDG_STATE_HOME/crom/crom.db` (default
@@ -283,10 +306,12 @@ then writes a fresh file.
 | POST | `/api/games/<id>/art?kind=box&ext=png` | upload artwork (raw body, `png`/`jpg`/`webp`/`gif`) |
 | GET | `/api/games/<id>/video` | video download |
 | GET | `/api/games/<id>/saves` | list save files |
-| GET | `/api/games/<id>/saves/<kind>/<file>` | download a save |
+| GET | `/api/games/<id>/saves/<kind>/<file>` | download a save (`?version=<timestamp>` for an earlier version) |
+| GET | `/api/games/<id>/saves/<kind>/<file>?versions=1` | list retained save versions |
 | POST | `/api/games/<id>/saves?kind=save&filename=x.srm` | upload a save (raw body) |
-| DELETE | `/api/games/<id>/saves/<kind>/<file>` | delete a save |
-| POST | `/api/games/<id>/user?favorite=1&status=playing&rating=4&notes=...` | update user data; `play=1` records a play |
+| POST | `/api/games/<id>/saves/<kind>/<file>?restore=<timestamp>` | restore a save version |
+| DELETE | `/api/games/<id>/saves/<kind>/<file>` | delete a save and its history |
+| POST | `/api/games/<id>/user?favorite=1&status=playing&rating=4&notes=...` | update user data; `play=1` records a play, `seconds=N` adds play time |
 | POST | `/api/games/<id>/metadata?title=...&platform=...&release_date=...` | update metadata and write `gamelist.xml` |
 | POST | `/api/upload?platform=gb&filename=x.gb&library=1&overwrite=1` | upload a ROM (raw body) |
 | POST | `/api/scan` | rescan all libraries |

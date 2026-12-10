@@ -244,6 +244,39 @@
 .side-save .acts a:hover { color: var(--text); background: var(--panel-raised); }
 .side-save .acts button.danger:hover { color: var(--danger); }
 
+.save-history {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 1px 0 5px 14px;
+  padding: 7px 8px;
+  border-left: 1px solid var(--line-soft);
+}
+.save-history .side-note { margin: 0; }
+.history-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 9.5px;
+}
+.history-row .history-date { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-row button,
+.history-row a {
+  border: 1px solid var(--line-soft);
+  border-radius: 2px;
+  background: rgba(0, 0, 0, 0.2);
+  color: var(--muted);
+  font: inherit;
+  padding: 2px 5px;
+  text-decoration: none;
+  cursor: pointer;
+}
+.history-row button:hover,
+.history-row a:hover { color: var(--text); background: var(--panel-raised); }
+
 .side-divider { height: 1px; background: var(--line-soft); margin: 14px 0; }
 .side-upload { display: flex; gap: 6px; }
 .side-upload select {

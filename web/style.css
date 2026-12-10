@@ -112,6 +112,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   color: var(--dim);
 }
 .nav-item .nav-icon svg { width: 16px; height: 16px; }
+.nav-item .nav-icon .platform-art { width: 18px; height: 18px; object-fit: contain; }
 .nav-item:hover .nav-icon { color: var(--muted); }
 .nav-item.active .nav-icon { color: var(--accent); }
 .nav-item .nav-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
@@ -346,6 +347,15 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   letter-spacing: -0.06em;
   color: rgba(234, 229, 220, 0.82);
 }
+.placeholder-art {
+  position: relative;
+  margin: auto;
+  max-width: 42%;
+  max-height: 42%;
+  object-fit: contain;
+  opacity: 0.9;
+  filter: saturate(0.92);
+}
 .placeholder .placeholder-name {
   position: relative;
   font-size: 9px;
@@ -425,6 +435,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 }
 .card-meta .dot { opacity: 0.5; }
 .card-meta svg { width: 12px; height: 12px; flex: 0 0 12px; color: var(--muted); }
+.card-meta .platform-art { width: 14px; height: 14px; object-fit: contain; flex: 0 0 14px; }
 
 /* ---------- list ---------- */
 .game-list { margin-top: 14px; border-top: 1px solid var(--line); }
@@ -472,6 +483,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 }
 .row-cell.platform { display: flex; align-items: center; gap: 6px; }
 .row-cell.platform svg { width: 13px; height: 13px; flex: 0 0 13px; color: var(--dim); }
+.row-cell.platform .platform-art { width: 15px; height: 15px; object-fit: contain; flex: 0 0 15px; }
 .row-cell.status { text-transform: uppercase; letter-spacing: 0.05em; font-size: 8.5px; }
 .row-actions { display: flex; justify-content: flex-end; gap: 4px; opacity: 0; }
 .game-row:hover .row-actions, .game-row:focus-within .row-actions { opacity: 1; }

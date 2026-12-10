@@ -788,7 +788,7 @@ static int scan_one_library(library_t *library, long *games, char *error,
 }
 
 static int scan_libraries(long only_id, long *total, char *error,
-                          size_t error_size)
+                          size_t error_size, int verbose)
 {
     long sum = 0;
     int failed = 0;
@@ -807,7 +807,8 @@ static int scan_libraries(long only_id, long *total, char *error,
             continue;
         }
         sum += games;
-        fprintf(stderr, "crom: %s: %ld games\n", libraries[i].name, games);
+        if (verbose)
+            fprintf(stderr, "crom: %s: %ld games\n", libraries[i].name, games);
     }
     if (total)
         *total = sum;
@@ -818,6 +819,108 @@ static int scan_libraries(long only_id, long *total, char *error,
         return -1;
     }
     return 0;
+}
+
+/* ---- library watcher ------------------------------------------------- */
+
+typedef struct {
+    long id;
+    unsigned long long signature;
+    int valid;
+} watch_entry;
+
+static watch_entry watch_entries[CROM_MAX_LIBRARIES];
+static unsigned watch_interval = 15;
+static pthread_t watch_thread;
+static int watch_thread_started;
+
+static watch_entry *watch_entry_for(long id)
+{
+    for (size_t i = 0; i < CROM_MAX_LIBRARIES; ++i)
+        if (watch_entries[i].valid && watch_entries[i].id == id)
+            return &watch_entries[i];
+    for (size_t i = 0; i < CROM_MAX_LIBRARIES; ++i)
+        if (!watch_entries[i].valid)
+            return &watch_entries[i];
+    return NULL;
+}
+
+static int watch_sleep(unsigned seconds)
+{
+    struct timespec delay;
+    delay.tv_sec = 0;
+    delay.tv_nsec = 250000000L;
+    for (unsigned i = 0; i < seconds * 4; ++i) {
+        if (stopping)
+            return -1;
+        nanosleep(&delay, NULL);
+    }
+    return 0;
+}
+
+static int library_id_exists(long id)
+{
+    for (size_t i = 0; i < library_count; ++i)
+        if (libraries[i].id == id)
+            return 1;
+    return 0;
+}
+
+static void watch_snapshot(void)
+{
+    for (size_t i = 0; i < library_count; ++i) {
+        unsigned long long signature = 0;
+        if (scan_library_signature(libraries[i].path, &signature) != 0)
+            continue;
+        watch_entry *entry = watch_entry_for(libraries[i].id);
+        if (entry) {
+            entry->id = libraries[i].id;
+            entry->signature = signature;
+            entry->valid = 1;
+        }
+    }
+    for (size_t i = 0; i < CROM_MAX_LIBRARIES; ++i)
+        if (watch_entries[i].valid &&
+            !library_id_exists(watch_entries[i].id))
+            watch_entries[i].valid = 0;
+}
+
+static void *watch_libraries(void *unused)
+{
+    (void)unused;
+    watch_snapshot();
+    while (!stopping) {
+        if (watch_sleep(watch_interval) != 0)
+            break;
+        int changed = 0;
+        for (size_t i = 0; i < library_count; ++i) {
+            unsigned long long signature = 0;
+            if (scan_library_signature(libraries[i].path, &signature) != 0)
+                continue;
+            watch_entry *entry = watch_entry_for(libraries[i].id);
+            if (!entry)
+                break;
+            if (!entry->valid) {
+                entry->id = libraries[i].id;
+                entry->signature = signature;
+                entry->valid = 1;
+            } else if (entry->signature != signature) {
+                changed = 1;
+            }
+        }
+        if (!changed)
+            continue;
+        long total = 0;
+        char error[512] = {0};
+        if (scan_libraries(0, &total, error, sizeof(error), 0) != 0)
+            fprintf(stderr, "crom: watcher scan failed: %s\n",
+                    error[0] ? error : "unknown error");
+        else
+            fprintf(stderr, "crom: library change detected, indexed %ld games\n",
+                    total);
+        watch_snapshot();
+    }
+    return NULL;
 }
 
 /* ---- static files ---------------------------------------------------- */
@@ -1686,11 +1789,19 @@ static enum MHD_Result api_update_user(struct MHD_Connection *connection,
     const char *rating = query_value(connection, "rating");
     const char *notes = query_value(connection, "notes");
     int play = query_truthy(connection, "play");
+    long seconds = query_long(connection, "seconds", 0);
+    if (seconds < 0)
+        seconds = 0;
+    /* A single report should never cover more than a day; the player sends
+       smaller batches and this keeps a malformed request from inflating the
+       total. */
+    if (seconds > 86400)
+        seconds = 86400;
     if (play && !status)
         status = "playing";
     char error[512] = {0};
     int result = db_update_user(&database, id, favorite, status, rating, notes,
-                                play, error, sizeof(error));
+                                play, seconds, error, sizeof(error));
     if (result == 1)
         return send_error(connection, MHD_HTTP_NOT_FOUND, "game not found");
     if (result == 2)
@@ -1846,6 +1957,355 @@ static int save_path(long game_id, const char *kind, const char *filename,
     return make_path(database.state_dir, relative, out, capacity);
 }
 
+/* ---- save history ---------------------------------------------------- */
+
+#define CROM_SAVE_HISTORY_LIMIT 10
+
+static int save_history_dir(const char *save_file, char *out, size_t capacity)
+{
+    const char *slash = strrchr(save_file, '/');
+    if (!slash)
+        return -1;
+    int written = snprintf(out, capacity, "%.*s/.history",
+                           (int)(slash - save_file), save_file);
+    return written >= 0 && (size_t)written < capacity ? 0 : -1;
+}
+
+static int files_equal(const char *left, const char *right)
+{
+    int first = open(left, O_RDONLY);
+    int second = open(right, O_RDONLY);
+    if (first < 0 || second < 0) {
+        if (first >= 0)
+            close(first);
+        if (second >= 0)
+            close(second);
+        return 0;
+    }
+    unsigned char left_buffer[65536];
+    unsigned char right_buffer[65536];
+    int equal = 1;
+    for (;;) {
+        ssize_t left_read = read(first, left_buffer, sizeof(left_buffer));
+        ssize_t right_read = read(second, right_buffer, sizeof(right_buffer));
+        if (left_read != right_read || left_read < 0) {
+            equal = 0;
+            break;
+        }
+        if (left_read == 0)
+            break;
+        if (memcmp(left_buffer, right_buffer, (size_t)left_read) != 0) {
+            equal = 0;
+            break;
+        }
+    }
+    close(first);
+    close(second);
+    return equal;
+}
+
+static int copy_file(const char *source, const char *destination)
+{
+    int input = open(source, O_RDONLY);
+    if (input < 0)
+        return -1;
+    int output = open(destination, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (output < 0) {
+        close(input);
+        return -1;
+    }
+    unsigned char buffer[65536];
+    ssize_t amount;
+    int failed = 0;
+    while ((amount = read(input, buffer, sizeof(buffer))) > 0) {
+        ssize_t written = 0;
+        while (written < amount) {
+            ssize_t step = write(output, buffer + written,
+                                 (size_t)(amount - written));
+            if (step <= 0) {
+                failed = 1;
+                break;
+            }
+            written += step;
+        }
+        if (failed)
+            break;
+    }
+    if (amount < 0)
+        failed = 1;
+    close(input);
+    if (close(output) != 0)
+        failed = 1;
+    if (failed)
+        unlink(destination);
+    return failed ? -1 : 0;
+}
+
+static int parse_version(const char *text, long long *version)
+{
+    if (!text || !*text)
+        return 0;
+    long long value = 0;
+    for (const char *p = text; *p; ++p) {
+        if (*p < '0' || *p > '9')
+            return 0;
+        value = value * 10 + (*p - '0');
+        if (value > 999999999999LL)
+            return 0;
+    }
+    if (value <= 0)
+        return 0;
+    if (version)
+        *version = value;
+    return 1;
+}
+
+static int version_suffix(const char *name, long long *version)
+{
+    const char *dot = strrchr(name, '.');
+    return dot && dot[1] ? parse_version(dot + 1, version) : 0;
+}
+
+static int compare_versions_desc(const void *left, const void *right)
+{
+    long long a = *(const long long *)left;
+    long long b = *(const long long *)right;
+    return a < b ? 1 : a > b ? -1 : 0;
+}
+
+static void prune_save_history(const char *save_file, const char *filename)
+{
+    char directory[CROM_PATH_MAX];
+    if (save_history_dir(save_file, directory, sizeof(directory)) != 0)
+        return;
+    DIR *dir = opendir(directory);
+    if (!dir)
+        return;
+    size_t prefix = strlen(filename);
+    long long versions[256];
+    size_t count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL && count < 256) {
+        long long version = 0;
+        if (strlen(entry->d_name) <= prefix ||
+            strncmp(entry->d_name, filename, prefix) != 0 ||
+            entry->d_name[prefix] != '.' ||
+            !version_suffix(entry->d_name, &version))
+            continue;
+        versions[count++] = version;
+    }
+    closedir(dir);
+    if (count <= CROM_SAVE_HISTORY_LIMIT)
+        return;
+    qsort(versions, count, sizeof(versions[0]), compare_versions_desc);
+    for (size_t i = CROM_SAVE_HISTORY_LIMIT; i < count; ++i) {
+        char path[CROM_PATH_MAX];
+        int written = snprintf(path, sizeof(path), "%s/%s.%lld", directory,
+                               filename, versions[i]);
+        if (written > 0 && (size_t)written < sizeof(path))
+            unlink(path);
+    }
+}
+
+/* Keep a copy of the current save before it is overwritten. Identical uploads
+   (the player autosaves on a timer) do not create a new version. */
+static void archive_save_version(const char *save_file, const char *filename,
+                                 char *error, size_t error_size)
+{
+    if (access(save_file, F_OK) != 0)
+        return;
+    char directory[CROM_PATH_MAX];
+    if (save_history_dir(save_file, directory, sizeof(directory)) != 0) {
+        snprintf(error, error_size, "save path is too long");
+        return;
+    }
+    if (mkdir(directory, 0755) != 0 && errno != EEXIST) {
+        snprintf(error, error_size, "cannot create save history: %s",
+                 strerror(errno));
+        return;
+    }
+    long long stamp = (long long)time(NULL);
+    char destination[CROM_PATH_MAX];
+    for (int attempt = 0; attempt < 1000; ++attempt) {
+        int written = snprintf(destination, sizeof(destination), "%s/%s.%lld",
+                               directory, filename, stamp);
+        if (written < 0 || (size_t)written >= sizeof(destination)) {
+            snprintf(error, error_size, "save path is too long");
+            return;
+        }
+        if (access(destination, F_OK) != 0)
+            break;
+        ++stamp;
+    }
+    if (copy_file(save_file, destination) != 0) {
+        snprintf(error, error_size, "cannot back up save: %s",
+                 strerror(errno));
+        return;
+    }
+    prune_save_history(save_file, filename);
+}
+
+static void clear_save_history(const char *save_file, const char *filename)
+{
+    char directory[CROM_PATH_MAX];
+    if (save_history_dir(save_file, directory, sizeof(directory)) != 0)
+        return;
+    DIR *dir = opendir(directory);
+    if (!dir)
+        return;
+    size_t prefix = strlen(filename);
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strlen(entry->d_name) <= prefix ||
+            strncmp(entry->d_name, filename, prefix) != 0 ||
+            entry->d_name[prefix] != '.')
+            continue;
+        char path[CROM_PATH_MAX];
+        int written = snprintf(path, sizeof(path), "%s/%s", directory,
+                               entry->d_name);
+        if (written > 0 && (size_t)written < sizeof(path))
+            unlink(path);
+    }
+    closedir(dir);
+    rmdir(directory);
+}
+
+static enum MHD_Result api_save_versions(struct MHD_Connection *connection,
+                                         long id, const char *kind,
+                                         const char *filename)
+{
+    if (db_get_save(&database, id, kind, filename, NULL, NULL) != 0)
+        return send_error(connection, MHD_HTTP_NOT_FOUND, "save not found");
+    char save_file[CROM_PATH_MAX];
+    if (save_path(id, kind, filename, save_file, sizeof(save_file)) != 0)
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          "cannot resolve save");
+    char directory[CROM_PATH_MAX];
+    if (save_history_dir(save_file, directory, sizeof(directory)) != 0)
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          "cannot resolve save history");
+    strbuf body;
+    sb_init(&body);
+    sb_puts(&body, "{\"versions\":[");
+    DIR *dir = opendir(directory);
+    int first = 1;
+    if (dir) {
+        struct dirent *entry;
+        size_t prefix = strlen(filename);
+        while ((entry = readdir(dir)) != NULL) {
+            long long version = 0;
+            if (strlen(entry->d_name) <= prefix ||
+                strncmp(entry->d_name, filename, prefix) != 0 ||
+                entry->d_name[prefix] != '.' ||
+                !version_suffix(entry->d_name, &version))
+                continue;
+            char path[CROM_PATH_MAX];
+            int written = snprintf(path, sizeof(path), "%s/%s", directory,
+                                   entry->d_name);
+            if (written < 0 || (size_t)written >= sizeof(path))
+                continue;
+            struct stat info;
+            if (stat(path, &info) != 0 || !S_ISREG(info.st_mode))
+                continue;
+            if (!first)
+                sb_putc(&body, ',');
+            first = 0;
+            sb_printf(&body, "{\"version\":%lld,\"size\":%lld}",
+                      version, (long long)info.st_size);
+        }
+        closedir(dir);
+    }
+    sb_puts(&body, "]}");
+    enum MHD_Result result = send_json(connection, MHD_HTTP_OK, &body);
+    sb_free(&body);
+    return result;
+}
+
+static enum MHD_Result api_restore_save(struct MHD_Connection *connection,
+                                        long id, const char *kind,
+                                        const char *filename,
+                                        const char *version_text)
+{
+    long long version = 0;
+    char save_file[CROM_PATH_MAX];
+    char directory[CROM_PATH_MAX];
+    if (!parse_version(version_text, &version) ||
+        save_path(id, kind, filename, save_file, sizeof(save_file)) != 0 ||
+        save_history_dir(save_file, directory, sizeof(directory)) != 0)
+        return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                          "invalid save version");
+    char source[CROM_PATH_MAX];
+    int written = snprintf(source, sizeof(source), "%s/%s.%lld", directory,
+                           filename, version);
+    if (written < 0 || (size_t)written >= sizeof(source))
+        return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                          "invalid save version");
+    struct stat info;
+    if (stat(source, &info) != 0 || !S_ISREG(info.st_mode))
+        return send_error(connection, MHD_HTTP_NOT_FOUND,
+                          "save version not found");
+    if (access(save_file, F_OK) == 0 && files_equal(source, save_file)) {
+        return send_ok(connection);
+    }
+    char backup_error[256] = {0};
+    archive_save_version(save_file, filename, backup_error,
+                         sizeof(backup_error));
+    if (backup_error[0])
+        fprintf(stderr, "crom: %s\n", backup_error);
+
+    char temporary[CROM_PATH_MAX];
+    written = snprintf(temporary, sizeof(temporary), "%s.tmp.XXXXXX",
+                       save_file);
+    if (written < 0 || (size_t)written >= sizeof(temporary))
+        return send_error(connection, MHD_HTTP_BAD_REQUEST, "path too long");
+    int fd = mkstemp(temporary);
+    if (fd < 0)
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          "cannot create save file");
+    fchmod(fd, 0644);
+    int input = open(source, O_RDONLY);
+    int failed = input < 0;
+    if (!failed) {
+        unsigned char buffer[65536];
+        ssize_t amount;
+        while ((amount = read(input, buffer, sizeof(buffer))) > 0) {
+            ssize_t written = 0;
+            while (written < amount) {
+                ssize_t step = write(fd, buffer + written,
+                                     (size_t)(amount - written));
+                if (step <= 0) {
+                    failed = 1;
+                    break;
+                }
+                written += step;
+            }
+            if (failed)
+                break;
+        }
+        if (amount < 0)
+            failed = 1;
+        close(input);
+    }
+    if (close(fd) != 0)
+        failed = 1;
+    if (failed || rename(temporary, save_file) != 0) {
+        unlink(temporary);
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          "cannot restore save version");
+    }
+    struct stat restored;
+    long long size = 0;
+    if (stat(save_file, &restored) == 0)
+        size = (long long)restored.st_size;
+    char error[512] = {0};
+    if (db_add_save(&database, id, kind, filename, size, error,
+                    sizeof(error)) != 0)
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          error[0] ? error : "cannot record save");
+    prune_save_history(save_file, filename);
+    return send_ok(connection);
+}
+
 static enum MHD_Result api_download_save(struct MHD_Connection *connection,
                                          long id, const char *kind_raw,
                                          const char *filename_raw)
@@ -1858,10 +2318,30 @@ static enum MHD_Result api_download_save(struct MHD_Connection *connection,
         return send_error(connection, MHD_HTTP_BAD_REQUEST, "invalid save");
     if (db_get_save(&database, id, kind, filename, NULL, NULL) != 0)
         return send_error(connection, MHD_HTTP_NOT_FOUND, "save not found");
+    if (query_truthy(connection, "versions"))
+        return api_save_versions(connection, id, kind, filename);
     char path[CROM_PATH_MAX];
     if (save_path(id, kind, filename, path, sizeof(path)) != 0)
         return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                           "cannot resolve save");
+    const char *version_text = query_value(connection, "version");
+    if (version_text && *version_text) {
+        long long version = 0;
+        char directory[CROM_PATH_MAX];
+        if (!parse_version(version_text, &version) ||
+            save_history_dir(path, directory, sizeof(directory)) != 0)
+            return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                              "invalid save version");
+        int written = snprintf(path, sizeof(path), "%s/%s.%lld", directory,
+                               filename, version);
+        if (written < 0 || (size_t)written >= sizeof(path))
+            return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                              "invalid save version");
+        struct stat info;
+        if (stat(path, &info) != 0 || !S_ISREG(info.st_mode))
+            return send_error(connection, MHD_HTTP_NOT_FOUND,
+                              "save version not found");
+    }
     char *disposition = content_disposition(filename, 1);
     enum MHD_Result result = serve_file(connection, path, "application/octet-stream",
                                         disposition, "private, no-store");
@@ -1885,8 +2365,10 @@ static enum MHD_Result api_delete_save(struct MHD_Connection *connection,
         return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                           "cannot remove save");
     char path[CROM_PATH_MAX];
-    if (save_path(id, kind, filename, path, sizeof(path)) == 0)
+    if (save_path(id, kind, filename, path, sizeof(path)) == 0) {
         unlink(path);
+        clear_save_history(path, filename);
+    }
     return send_ok(connection);
 }
 
@@ -2054,7 +2536,7 @@ static enum MHD_Result api_scan(struct MHD_Connection *connection)
     long only = query_long(connection, "library", 0);
     long total = 0;
     char error[512] = {0};
-    int result = scan_libraries(only, &total, error, sizeof(error));
+    int result = scan_libraries(only, &total, error, sizeof(error), 1);
     strbuf body;
     sb_init(&body);
     sb_printf(&body, "{\"ok\":%s,\"games\":%ld", result == 0 ? "true" : "false",
@@ -2673,6 +3155,14 @@ static enum MHD_Result finish_upload(struct MHD_Connection *connection,
         sb_free(&body);
         return queued;
     }
+    if (access(state->destination, F_OK) == 0 &&
+        !files_equal(state->temporary, state->destination)) {
+        char backup_error[256] = {0};
+        archive_save_version(state->destination, state->save_filename,
+                             backup_error, sizeof(backup_error));
+        if (backup_error[0])
+            fprintf(stderr, "crom: %s\n", backup_error);
+    }
     if (rename(state->temporary, state->destination) != 0)
         return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                           "cannot finish save upload");
@@ -2830,6 +3320,25 @@ static enum MHD_Result route_post(struct MHD_Connection *connection,
         if (strcmp(rest, "/saves") == 0)
             return send_error(connection, MHD_HTTP_BAD_REQUEST,
                               "save upload must be a raw body");
+        if (strncmp(rest, "/saves/", 7) == 0) {
+            const char *kind = rest + 7;
+            const char *slash = strchr(kind, '/');
+            if (!slash)
+                return send_error(connection, MHD_HTTP_NOT_FOUND, "not found");
+            char kind_copy[32];
+            size_t length = (size_t)(slash - kind);
+            if (length >= sizeof(kind_copy))
+                return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                                  "invalid save");
+            memcpy(kind_copy, kind, length);
+            kind_copy[length] = '\0';
+            const char *restore = query_value(connection, "restore");
+            if (!restore)
+                return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                                  "a version is required");
+            return api_restore_save(connection, id, kind_copy, slash + 1,
+                                    restore);
+        }
         if (strcmp(rest, "/art") == 0)
             return send_error(connection, MHD_HTTP_BAD_REQUEST,
                               "artwork upload must be a raw body");
@@ -3031,6 +3540,8 @@ static void usage(FILE *out)
             "  --username NAME       Basic auth username (default crom)\n"
             "  --web-root PATH       web assets directory (default web)\n"
             "  --no-scan             do not scan libraries at startup\n"
+            "  --watch[=SECONDS]     rescan when library files change (default 15)\n"
+            "  --no-watch            disable the library watcher\n"
             "  --allow-remote-writes permit uploads/scans from non-loopback clients\n"
             "  --help                show this help\n",
             CROM_VERSION);
@@ -3041,6 +3552,8 @@ int main(int argc, char **argv)
     const char *host = "127.0.0.1";
     unsigned long port = 8098;
     int scan_at_startup = 1;
+    int watch = 1;
+    unsigned watch_seconds = 15;
     char cli_libraries[32][CROM_PATH_MAX];
     size_t cli_library_count = 0;
 
@@ -3075,6 +3588,19 @@ int main(int argc, char **argv)
             snprintf(web_root, sizeof(web_root), "%s", argv[++i]);
         } else if (strcmp(argument, "--no-scan") == 0) {
             scan_at_startup = 0;
+        } else if (strcmp(argument, "--watch") == 0) {
+            watch = 1;
+        } else if (strncmp(argument, "--watch=", 8) == 0) {
+            long value = strtol(argument + 8, NULL, 10);
+            if (value < 1 || value > 86400) {
+                fputs("crom: --watch seconds must be between 1 and 86400\n",
+                      stderr);
+                return 2;
+            }
+            watch = 1;
+            watch_seconds = (unsigned)value;
+        } else if (strcmp(argument, "--no-watch") == 0) {
+            watch = 0;
         } else if (strcmp(argument, "--allow-remote-writes") == 0) {
             allow_remote_writes = 1;
         } else {
@@ -3097,6 +3623,17 @@ int main(int argc, char **argv)
                  "%s", environment_username);
     if (getenv("CROM_ALLOW_REMOTE_WRITES"))
         allow_remote_writes = 1;
+    const char *watch_environment = getenv("CROM_WATCH_SECONDS");
+    if (watch_environment && *watch_environment) {
+        long value = strtol(watch_environment, NULL, 10);
+        if (value == 0) {
+            watch = 0;
+        } else if (value >= 1 && value <= 86400) {
+            watch = 1;
+            watch_seconds = (unsigned)value;
+        }
+    }
+    watch_interval = watch_seconds;
     authentication.enabled = authentication.password[0] != '\0';
 
     if (!realpath(web_root, web_root_canonical)) {
@@ -3143,10 +3680,20 @@ int main(int argc, char **argv)
     if (scan_at_startup && library_count) {
         long total = 0;
         char scan_error[512] = {0};
-        if (scan_libraries(0, &total, scan_error, sizeof(scan_error)) != 0)
+        if (scan_libraries(0, &total, scan_error, sizeof(scan_error), 1) != 0)
             fprintf(stderr, "crom: scan warning: %s\n", scan_error);
         else
             fprintf(stderr, "crom: indexed %ld games\n", total);
+    }
+
+    if (watch && library_count) {
+        if (pthread_create(&watch_thread, NULL, watch_libraries, NULL) == 0) {
+            watch_thread_started = 1;
+            fprintf(stderr, "crom: watching libraries every %u seconds\n",
+                    watch_interval);
+        } else {
+            fputs("crom: cannot start the library watcher\n", stderr);
+        }
     }
 
     struct sockaddr_in address;
@@ -3189,6 +3736,9 @@ int main(int argc, char **argv)
     while (!stopping)
         pause();
 
+    stopping = 1;
+    if (watch_thread_started)
+        pthread_join(watch_thread, NULL);
     MHD_stop_daemon(daemon);
     db_close(&database);
     return 0;

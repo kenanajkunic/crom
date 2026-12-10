@@ -107,7 +107,8 @@ int db_game_json(crom_db *database, long id, strbuf *out, char *error,
                  size_t error_size);
 int db_update_user(crom_db *database, long game_id, const char *favorite,
                    const char *status, const char *rating, const char *notes,
-                   int mark_played, char *error, size_t error_size);
+                   int mark_played, long play_seconds, char *error,
+                   size_t error_size);
 int db_update_metadata(crom_db *database, long game_id, const game_t *metadata,
                        char *error, size_t error_size);
 int db_list_saves(crom_db *database, long game_id, strbuf *out, char *error,
@@ -128,6 +129,7 @@ int db_libraries_json(crom_db *database, strbuf *out, char *error,
 
 int scan_library(crom_db *database, long library_id, const char *root,
                  long *games, char *error, size_t error_size);
+int scan_library_signature(const char *root, unsigned long long *signature);
 char *metadata_sort_title(const char *title);
 int metadata_year_from_date(const char *text);
 

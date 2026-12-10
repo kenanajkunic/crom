@@ -19,6 +19,11 @@ const status = {
   coreInfo: null,
   saveSignature: null,
   discs: null,
+  gameRunning: false,
+  selectedSave: null,
+  selectedState: null,
+  lobbyTab: 'save',
+  fullscreenOnPlay: false,
   uploadFile: null,
   played: false,
   bios: null,
@@ -106,13 +111,15 @@ function saveUrl(save) {
   return `/api/games/${gameId}/saves/${encodeURIComponent(save.kind)}/${encodeURIComponent(save.filename)}`;
 }
 
+function stateCompatible(save) {
+  if (save.kind !== 'state') return true;
+  if (save.core) return save.core === status.core;
+  return !(status.coreInfo && status.coreInfo.core);
+}
+
 function latest(kind) {
-  const alternateCore = Boolean(status.coreInfo && status.coreInfo.core);
   const filtered = status.saves.filter((save) =>
-    save.kind === kind &&
-    (kind !== 'state' ||
-      save.core === status.core ||
-      (!alternateCore && !save.core)));
+    save.kind === kind && (kind !== 'state' || stateCompatible(save)));
   filtered.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   return filtered[0] || null;
 }
@@ -240,6 +247,212 @@ function renderCorePicker() {
     }
   };
   picker.classList.remove('hidden');
+}
+
+/* ---------- pre-game lobby ---------- */
+
+function renderLobbyCover() {
+  const cover = $('#lobby-cover');
+  cover.replaceChildren();
+  const game = status.game;
+  if (game.art && game.art.box) {
+    const img = el('img');
+    img.src = `/api/games/${game.id}/art?kind=box&v=${ART_CACHE_VERSION}`;
+    img.alt = '';
+    img.addEventListener('error', () => {
+      img.remove();
+      cover.append(fallbackCover());
+    }, { once: true });
+    cover.append(img);
+  } else {
+    cover.append(fallbackCover());
+  }
+}
+
+function renderLobbyBios() {
+  const note = $('#lobby-bios');
+  const bios = status.bios;
+  if (!bios) {
+    note.classList.add('hidden');
+    return;
+  }
+  note.classList.remove('hidden');
+  note.classList.toggle('warn', !bios.present && bios.required);
+  if (bios.present)
+    note.textContent = `BIOS: ${bios.filename}`;
+  else if (bios.required)
+    note.textContent = `No BIOS found — ${bios.name} needs one. Upload it under Libraries → BIOS.`;
+  else
+    note.textContent = 'No BIOS installed (optional); some games may not boot.';
+}
+
+function renderLobbyCore() {
+  const select = $('#lobby-core');
+  const note = $('#lobby-core-note');
+  const info = status.coreInfo;
+  select.replaceChildren();
+  const fallback = el('option', '', 'Default');
+  fallback.value = '';
+  select.append(fallback);
+  for (const core of (info && info.options) || []) {
+    const option = el('option', '', core);
+    option.value = core;
+    select.append(option);
+  }
+  select.value = (info && info.core) || '';
+  const hasOptions = Boolean(info && info.options && info.options.length);
+  select.disabled = !status.config.writes || !hasOptions;
+  if (!status.config.writes)
+    note.textContent = 'Writes are disabled for this client.';
+  else if (!hasOptions)
+    note.textContent = (status.core || status.game.core)
+      ? 'Only the default core is available.'
+      : 'No emulator core is mapped for this platform.';
+  else
+    note.textContent = 'Saved per game.';
+  select.onchange = async () => {
+    const next = select.value;
+    if (next === ((status.coreInfo && status.coreInfo.core) || '')) return;
+    select.disabled = true;
+    try {
+      status.coreInfo = await api(
+        `/api/games/${gameId}/core?core=${encodeURIComponent(next)}`,
+        { method: 'POST' });
+      status.core = status.coreInfo.core || status.game.core || null;
+      status.selectedState = latest('state');
+      const sidebar = $('#core-select');
+      if (sidebar) sidebar.value = status.coreInfo.core || '';
+      renderHeader();
+      renderLobby();
+    } catch (error) {
+      toast(error.message, 'error');
+      select.disabled = false;
+      select.value = (status.coreInfo && status.coreInfo.core) || '';
+    }
+  };
+}
+
+function renderLobbyDisc() {
+  const wrap = $('#lobby-disc-wrap');
+  const note = $('#lobby-disc-note');
+  if (!status.discs || status.discs.length < 2) {
+    wrap.classList.add('hidden');
+    return;
+  }
+  wrap.classList.remove('hidden');
+  note.textContent = `${status.discs.length} discs · swap them from the emulator's disk menu.`;
+}
+
+function renderLobbyAssets() {
+  const saveCount = status.saves.filter((save) => save.kind === 'save').length;
+  const stateCount = status.saves.filter((save) =>
+    save.kind === 'state' && stateCompatible(save)).length;
+  $('#lobby-save-count').textContent = saveCount ? `(${saveCount})` : '';
+  $('#lobby-state-count').textContent = stateCount ? `(${stateCount})` : '';
+  $('#lobby-tab-save').classList.toggle('active', status.lobbyTab === 'save');
+  $('#lobby-tab-state').classList.toggle('active', status.lobbyTab === 'state');
+
+  const kind = status.lobbyTab;
+  const selected = kind === 'save' ? status.selectedSave : status.selectedState;
+  const assets = status.saves.filter((save) =>
+    save.kind === kind && (kind !== 'state' || stateCompatible(save)));
+  const list = $('#lobby-assets');
+  list.replaceChildren();
+
+  const none = el('button', `lobby-asset none${selected ? '' : ' selected'}`);
+  none.type = 'button';
+  none.append(el('span', 'lobby-asset-kind', 'none'));
+  none.append(el('span', 'lobby-asset-name',
+    kind === 'save' ? 'Start with empty save RAM' : 'Start without a save state'));
+  none.append(el('span', 'lobby-asset-check', selected ? '' : '✓'));
+  none.addEventListener('click', () => {
+    if (kind === 'save') status.selectedSave = null;
+    else status.selectedState = null;
+    renderLobbyAssets();
+  });
+  list.append(none);
+
+  if (!assets.length) {
+    list.append(el('p', 'lobby-empty',
+      kind === 'save'
+        ? 'No save RAM yet. One will be created when the game saves.'
+        : 'No compatible save states yet.'));
+    return;
+  }
+
+  for (const asset of assets) {
+    const isSelected = selected && selected.filename === asset.filename;
+    const button = el('button',
+      `lobby-asset${isSelected ? ' selected' : ''}`);
+    button.type = 'button';
+    button.append(el('span', `lobby-asset-kind ${asset.kind}`, asset.kind));
+    button.append(el('span', 'lobby-asset-name', asset.filename));
+    const meta = [`${formatDate(asset.updatedAt)} · ${formatSize(asset.size)}`];
+    if (asset.core) meta.push(asset.core);
+    button.append(el('span', 'lobby-asset-meta', meta.join(' · ')));
+    button.append(el('span', 'lobby-asset-check', isSelected ? '✓' : ''));
+    button.addEventListener('click', () => {
+      if (kind === 'save') status.selectedSave = asset;
+      else status.selectedState = asset;
+      renderLobbyAssets();
+    });
+    list.append(button);
+  }
+}
+
+function renderLobby() {
+  const game = status.game;
+  if (!game) return;
+  $('#lobby-platform').textContent = game.platformName || game.platform || 'ROM';
+  $('#lobby-title').textContent = game.title;
+  const bits = [];
+  if (game.year) bits.push(String(game.year));
+  if (game.region) bits.push(game.region);
+  if (game.size) bits.push(formatSize(game.size));
+  const played = formatDuration(game.playSeconds);
+  if (played) bits.push(`${played} played`);
+  $('#lobby-meta').textContent = bits.join(' · ');
+  $('#lobby-download').href = `/api/games/${game.id}/rom`;
+  renderLobbyCover();
+  renderLobbyBios();
+  renderLobbyCore();
+  renderLobbyDisc();
+  $('#lobby-fullscreen').checked = status.fullscreenOnPlay;
+  const core = status.core || game.core;
+  const playable = status.config.emulatorjs && Boolean(core);
+  const play = $('#lobby-play');
+  play.disabled = !playable;
+  play.textContent = status.config.emulatorjs
+    ? (core ? '▶ Play' : 'No emulator for this platform')
+    : 'EmulatorJS not installed';
+  play.title = playable
+    ? 'Start the emulator'
+    : (status.config.emulatorjs
+      ? 'No core is mapped for this platform'
+      : 'Install EmulatorJS to play in the browser');
+  $('#sync-now').disabled = true;
+  renderLobbyAssets();
+}
+
+async function startGame() {
+  if (status.gameRunning || !status.game) return;
+  if (!status.config.emulatorjs) {
+    toast('EmulatorJS is not installed', 'error');
+    return;
+  }
+  if (!status.core && !status.game.core) {
+    toast('No emulator core is available for this platform', 'error');
+    return;
+  }
+  status.gameRunning = true;
+  $('#play-lobby').classList.add('hidden');
+  $('#play-stage').classList.remove('hidden');
+  $('#play-side').classList.remove('hidden');
+  document.body.classList.remove('lobby-mode');
+  window.scrollTo({ top: 0 });
+  await startEmulator();
+  if (status.autosaveTimer) clearInterval(status.autosaveTimer);
+  status.autosaveTimer = setInterval(autosave, 60000);
 }
 
 function renderSaves() {
@@ -382,7 +595,7 @@ async function startEmulator() {
   showMessage('loading');
   installHooks();
 
-  const newestState = latest('state');
+  const selectedState = status.selectedState;
   window.EJS_player = '#game';
   window.EJS_core = status.core || game.core;
   window.EJS_gameUrl = status.discs && status.discs.length > 1
@@ -397,6 +610,7 @@ async function startEmulator() {
   }
   window.EJS_pathtodata = '/emulatorjs/';
   window.EJS_startOnLoaded = true;
+  window.EJS_fullscreenOnLoaded = status.fullscreenOnPlay;
   window.EJS_color = '#e4572e';
   window.EJS_language = 'en-US';
   /* Only the PSP and DOS cores require threads. Enabling threaded cores for
@@ -407,7 +621,7 @@ async function startEmulator() {
     core === 'dos' || core === 'dosbox_pure') &&
     window.crossOriginIsolated === true;
   window.EJS_defaultOptions = { 'save-state-location': 'browser' };
-  if (newestState) window.EJS_loadStateURL = saveUrl(newestState);
+  if (selectedState) window.EJS_loadStateURL = saveUrl(selectedState);
 
   const script = document.createElement('script');
   script.src = '/emulatorjs/loader.js';
@@ -424,7 +638,7 @@ async function startEmulator() {
     $('#sync-now').disabled = !status.config.writes;
     setStatus('Emulator ready');
     markPlayed();
-    loadServerSave(newestState ? newestState.filename : null);
+    loadServerSave(status.selectedSave, status.selectedState);
   });
   document.body.append(script);
 }
@@ -442,9 +656,11 @@ async function waitForManager(timeout) {
   return null;
 }
 
-async function loadServerSave(stateFilename) {
-  const save = latest('save');
-  if (!save) return;
+async function loadServerSave(save, state) {
+  if (!save) {
+    if (state) setStatus(`Loaded ${state.filename}`);
+    return;
+  }
   try {
     const response = await fetch(saveUrl(save), { credentials: 'same-origin' });
     if (!response.ok) return;
@@ -456,8 +672,9 @@ async function loadServerSave(stateFilename) {
     if (!path) return;
     mgr.FS.writeFile(path, bytes);
     if (typeof mgr.loadSaveFiles === 'function') mgr.loadSaveFiles();
-    setStatus(`Loaded ${save.filename}`);
-    if (stateFilename) setStatus(`Loaded ${save.filename} and newest state`);
+    setStatus(state
+      ? `Loaded ${save.filename} and ${state.filename}`
+      : `Loaded ${save.filename}`);
   } catch (_) {
     /* save injection is best-effort */
   }
@@ -777,6 +994,22 @@ function bindEvents() {
     if (event.target.checked) toast('Autosave enabled');
     else toast('Autosave disabled');
   });
+  $('#lobby-play').addEventListener('click', startGame);
+  $('#lobby-tab-save').addEventListener('click', () => {
+    status.lobbyTab = 'save';
+    renderLobbyAssets();
+  });
+  $('#lobby-tab-state').addEventListener('click', () => {
+    status.lobbyTab = 'state';
+    renderLobbyAssets();
+  });
+  $('#lobby-fullscreen').addEventListener('change', (event) => {
+    status.fullscreenOnPlay = event.target.checked;
+    try {
+      localStorage.setItem('crom.play.fullscreen',
+        status.fullscreenOnPlay ? '1' : '0');
+    } catch (_) { /* storage can be disabled */ }
+  });
   $('#saves-toggle').addEventListener('click', () =>
     setSavesSheet(!$('#play-side').classList.contains('open')));
   $('#saves-close').addEventListener('click', () => setSavesSheet(false));
@@ -850,11 +1083,21 @@ async function init() {
     } catch (_) {
       status.bios = null;
     }
+    try {
+      status.fullscreenOnPlay =
+        localStorage.getItem('crom.play.fullscreen') === '1';
+    } catch (_) {
+      status.fullscreenOnPlay = false;
+    }
+    status.selectedSave = latest('save');
+    status.selectedState = latest('state');
+    status.lobbyTab = status.selectedSave
+      ? 'save'
+      : (status.selectedState ? 'state' : 'save');
     renderHeader();
     renderCorePicker();
     renderSaves();
-    await startEmulator();
-    status.autosaveTimer = setInterval(autosave, 60000);
+    renderLobby();
   } catch (error) {
     showMessage('error', error.message);
   }

@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/play.css">
 </head>
-<body class="play-page">
+<body class="play-page lobby-mode">
   <header class="play-bar">
     <a class="play-back" href="/" title="Back to library">
       <span aria-hidden="true">←</span>
@@ -37,7 +37,53 @@
   </header>
 
   <main class="play-layout">
-    <section class="stage">
+    <section class="play-lobby" id="play-lobby">
+      <div class="lobby-hero">
+        <div class="lobby-cover" id="lobby-cover"></div>
+        <div class="lobby-heading">
+          <p class="eyebrow" id="lobby-platform">Platform</p>
+          <h2 id="lobby-title">Game</h2>
+          <p id="lobby-meta"></p>
+          <p class="bios-note hidden" id="lobby-bios"></p>
+        </div>
+        <button class="btn primary lobby-play" id="lobby-play" type="button" disabled>Loading…</button>
+        <label class="lobby-fullscreen">
+          <input type="checkbox" id="lobby-fullscreen">
+          <span>Start in fullscreen</span>
+        </label>
+        <a class="btn lobby-download" id="lobby-download" href="#" download>Download ROM</a>
+      </div>
+
+      <div class="lobby-resume">
+        <div class="lobby-tabs" role="tablist" aria-label="Saves and states">
+          <button class="lobby-tab active" id="lobby-tab-save" data-kind="save" type="button">
+            Saves <span id="lobby-save-count"></span>
+          </button>
+          <button class="lobby-tab" id="lobby-tab-state" data-kind="state" type="button">
+            States <span id="lobby-state-count"></span>
+          </button>
+        </div>
+        <div class="lobby-assets" id="lobby-assets"></div>
+      </div>
+
+      <div class="lobby-settings">
+        <div class="lobby-setting">
+          <label for="lobby-core">Core</label>
+          <select id="lobby-core"></select>
+          <small id="lobby-core-note"></small>
+        </div>
+        <div class="lobby-setting hidden" id="lobby-disc-wrap">
+          <span>Discs</span>
+          <small id="lobby-disc-note"></small>
+        </div>
+        <div class="lobby-setting">
+          <span>Save sync</span>
+          <small>SRAM uploads automatically while you play.</small>
+        </div>
+      </div>
+    </section>
+
+    <section class="stage hidden" id="play-stage">
       <div class="stage-frame" id="stage-frame">
         <div id="game"></div>
         <div class="stage-message hidden" id="stage-message">
@@ -55,7 +101,7 @@
       </div>
     </section>
 
-    <aside class="play-side" id="play-side">
+    <aside class="play-side hidden" id="play-side">
       <div class="side-sheet-head">
         <span>Saves &amp; states</span>
         <button class="icon-btn" id="saves-close" type="button" aria-label="Close saves">×</button>

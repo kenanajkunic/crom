@@ -183,11 +183,17 @@ fine; crom draws a platform-colored placeholder.
 
 ## Playing games in the browser
 
-crom serves the EmulatorJS player at `/play/<game-id>`. On phones the stage
-fills the viewport and the saves/states sidebar becomes a slide-up sheet with
-a **Saves** button in the top bar; desktop keeps the two-column layout.
-EmulatorJS itself is a separate third-party download and is not committed with
-crom. Install the stable assets into `web/emulatorjs/`:
+crom serves the player at `/play/<game-id>`. Opening a game shows a pre-game
+lobby first: cover and metadata, a Saves/States picker (including “start with
+empty save RAM” or “start without a state”), core and firmware status, a
+multi-disc note, a fullscreen-on-launch toggle, and the Play button. Nothing is
+emulated until Play is pressed, so you can choose what to resume.
+
+After launch, phones give the stage the full viewport and turn the saves/states
+sidebar into a slide-up sheet with a **Saves** button in the top bar; desktop
+keeps the two-column layout. EmulatorJS itself is a separate third-party
+download and is not committed with crom. Install the stable assets into
+`web/emulatorjs/`:
 
 ```sh
 make emulatorjs

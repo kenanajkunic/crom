@@ -4154,6 +4154,21 @@ int main(int argc, char **argv)
     }
 
     char error[512] = {0};
+    /* Install the shutdown handlers and block the signals before any thread
+       exists, so every thread inherits the blocked mask and only the main
+       thread's sigsuspend below can consume them. */
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = stop_server;
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGINT, &action, NULL);
+    sigaction(SIGTERM, &action, NULL);
+    sigset_t stop_signals;
+    sigemptyset(&stop_signals);
+    sigaddset(&stop_signals, SIGINT);
+    sigaddset(&stop_signals, SIGTERM);
+    sigprocmask(SIG_BLOCK, &stop_signals, NULL);
+
     if (db_open(&database, error, sizeof(error)) != 0) {
         fprintf(stderr, "crom: %s\n", error);
         return 1;
@@ -4223,21 +4238,16 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    struct sigaction action;
-    memset(&action, 0, sizeof(action));
-    action.sa_handler = stop_server;
-    sigemptyset(&action.sa_mask);
-    sigaction(SIGINT, &action, NULL);
-    sigaction(SIGTERM, &action, NULL);
-
     fprintf(stderr, "crom %s listening on http://%s:%lu\n", CROM_VERSION, host,
             port);
     fprintf(stderr, "crom: %zu libraries, state at %s\n", library_count,
             database.db_path);
     if (authentication.enabled)
         fprintf(stderr, "crom: HTTP Basic authentication enabled\n");
+    sigset_t empty;
+    sigemptyset(&empty);
     while (!stopping)
-        pause();
+        sigsuspend(&empty);
 
     stopping = 1;
     if (watch_thread_started)

@@ -425,6 +425,24 @@ check_status "save traversal rejected" 400 \
     "$(curl -sS -o /dev/null -w '%{http_code}' \
         "$BASE/api/games/1/saves/save/..%2F..%2Fetc%2Fpasswd")"
 
+printf '==> save cores\n'
+printf 'STATE1' | curl -fsS -X POST --data-binary @- \
+    "$BASE/api/games/1/saves?kind=state&filename=slot.state&core=nestopia" \
+    >/dev/null
+saves=$(curl -fsS "$BASE/api/games/1/saves")
+check_contains "state core recorded" "$saves" '"core":"nestopia"'
+curl -fsS -X DELETE "$BASE/api/games/1/saves/state/slot.state" >/dev/null
+# A new state under the same name must not inherit the deleted one's core.
+printf 'STATE2' | curl -fsS -X POST --data-binary @- \
+    "$BASE/api/games/1/saves?kind=state&filename=slot.state" >/dev/null
+saves=$(curl -fsS "$BASE/api/games/1/saves")
+if [ "$(printf '%s' "$saves" | grep -c '"core":"nestopia"')" = "0" ]; then
+    ok "deleted save leaves no core behind"
+else
+    bad "deleted save leaves no core behind"
+fi
+curl -fsS -X DELETE "$BASE/api/games/1/saves/state/slot.state" >/dev/null
+
 printf 'PERCENT' | curl -fsS -X POST --data-binary @- \
     "$BASE/api/games/1/saves?kind=save&filename=100%2525.srm" >/dev/null
 curl -fsS -o "$TMP/percent.bin" \

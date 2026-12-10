@@ -123,6 +123,13 @@ static const char *schema =
     " game_id INTEGER PRIMARY KEY REFERENCES games(id) ON DELETE CASCADE,"
     " core TEXT NOT NULL);"
     "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);"
+    /* Keep the per-save core mapping in step with the save row itself, so a
+       delete is one atomic statement instead of two separate ones. */
+    "CREATE TRIGGER IF NOT EXISTS saves_drop_core AFTER DELETE ON saves"
+    " BEGIN"
+    " DELETE FROM save_cores WHERE game_id=OLD.game_id"
+    " AND kind=OLD.kind AND filename=OLD.filename;"
+    " END;"
     "PRAGMA user_version=1;";
 
 int db_open(crom_db *database, char *error, size_t error_size)
@@ -1178,6 +1185,13 @@ int db_update_metadata(crom_db *database, long game_id, const game_t *metadata,
         set_error(error, error_size, "a title is required");
         return 2;
     }
+    /* Check explicitly instead of inspecting sqlite3_changes(): the change
+       counter belongs to the shared connection and another request thread can
+       update it between the step and the check. */
+    if (!db_game_exists(database, game_id)) {
+        set_error(error, error_size, "game not found");
+        return 1;
+    }
     sqlite3_stmt *statement = NULL;
     const char *sql =
         "UPDATE games SET platform=?1,title=?2,sort_title=?3,region=?4,"
@@ -1225,10 +1239,6 @@ int db_update_metadata(crom_db *database, long game_id, const game_t *metadata,
         set_db_error(error, error_size, database->db,
                      "cannot update metadata");
         return -1;
-    }
-    if (sqlite3_changes(database->db) == 0) {
-        set_error(error, error_size, "game not found");
-        return 1;
     }
     return 0;
 }
@@ -1443,6 +1453,8 @@ int db_add_save(crom_db *database, long game_id, const char *kind,
 int db_remove_save(crom_db *database, long game_id, const char *kind,
                    const char *filename, char *error, size_t error_size)
 {
+    /* The after-delete trigger drops the matching save_cores row in the same
+       statement, so the two tables cannot drift apart. */
     sqlite3_stmt *statement = NULL;
     if (sqlite3_prepare_v2(database->db,
             "DELETE FROM saves WHERE game_id=?1 AND kind=?2 AND filename=?3",
@@ -1455,19 +1467,11 @@ int db_remove_save(crom_db *database, long game_id, const char *kind,
     sqlite3_bind_text(statement, 3, filename, -1, SQLITE_TRANSIENT);
     int result = sqlite3_step(statement);
     sqlite3_finalize(statement);
-    if (result != SQLITE_DONE)
+    if (result != SQLITE_DONE) {
+        set_db_error(error, error_size, database->db, "cannot remove save");
         return -1;
-    if (sqlite3_prepare_v2(database->db,
-            "DELETE FROM save_cores"
-            " WHERE game_id=?1 AND kind=?2 AND filename=?3",
-            -1, &statement, NULL) != SQLITE_OK)
-        return -1;
-    sqlite3_bind_int64(statement, 1, game_id);
-    sqlite3_bind_text(statement, 2, kind, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(statement, 3, filename, -1, SQLITE_TRANSIENT);
-    result = sqlite3_step(statement);
-    sqlite3_finalize(statement);
-    return result == SQLITE_DONE ? 0 : -1;
+    }
+    return 0;
 }
 
 int db_get_game_core(crom_db *database, long game_id, char *out,

@@ -81,6 +81,10 @@ function shortPlatform(slug) {
 const SYSTEM_ICONS = {
   home: '<path d="m3.5 10.5 8.5-7 8.5 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5h4v5"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
+  platforms: '<rect x="3.5" y="4" width="17" height="6" rx="1"/><rect x="3.5" y="14" width="17" height="6" rx="1"/>',
+  collections: '<path d="M6.5 3.5h11v17l-5.5-3.8-5.5 3.8Z"/>',
+  completed: '<circle cx="12" cy="12" r="8"/><path d="m8.5 12 2.4 2.4 4.6-4.8"/>',
+  unplayed: '<circle cx="12" cy="12" r="8"/>',
   all: '<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>',
   favorites: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 16.9 6.6 19.8l1-6.1L3.2 9.4l6.1-.9Z"/>',
   playing: '<path d="M9 5.5v13l9-6.5Z"/>',
@@ -1018,7 +1022,7 @@ function activeView() {
     };
   }
   if (sort === 'recent') return { title: 'Recently played', eyebrow: 'Collection' };
-  return { title: 'All games', eyebrow: 'Collection' };
+  return { title: 'Library', eyebrow: 'Collection' };
 }
 
 function renderQuickStats(total) {
@@ -1056,6 +1060,20 @@ function renderHomeHead() {
 function renderHead() {
   if (state.page === 'home') {
     renderHomeHead();
+    return;
+  }
+  if (state.page === 'platforms') {
+    const known = state.platforms.filter((platform) => platform.count > 0).length;
+    $('#view-title').textContent = 'Platforms';
+    $('#view-eyebrow').textContent = 'Library';
+    $('#view-sub').textContent =
+      `${known} ${known === 1 ? 'system' : 'systems'}`;
+    return;
+  }
+  if (state.page === 'collections') {
+    $('#view-title').textContent = 'Collections';
+    $('#view-eyebrow').textContent = 'Library';
+    $('#view-sub').textContent = 'Smart shelves from your play history';
     return;
   }
   if (state.page === 'search') {
@@ -1131,20 +1149,20 @@ function renderPlatformFilter() {
 }
 
 function renderNav() {
-  const filters = state.filters;
   const main = $('#nav-main');
   main.replaceChildren();
   const library = state.page === 'library';
   main.append(navItem('home', 'Home', null, state.page === 'home',
     () => setPage('home')));
+  main.append(navItem('all', 'Library', state.platforms.reduce((n, p) => n + p.count, 0),
+    library,
+    () => setFilters({ platform: '', favorite: false, status: '', sort: 'title', q: '' })));
+  main.append(navItem('platforms', 'Platforms', null, state.page === 'platforms',
+    () => setPage('platforms')));
+  main.append(navItem('collections', 'Collections', null, state.page === 'collections',
+    () => setPage('collections')));
   main.append(navItem('search', 'Search', null, state.page === 'search',
     () => setPage('search')));
-  main.append(navItem('all', 'All games', state.platforms.reduce((n, p) => n + p.count, 0),
-    library && !filters.platform && !filters.favorite && !filters.status && filters.sort !== 'recent',
-    () => setFilters({ platform: '', favorite: false, status: '', sort: 'title', q: '' })));
-  main.append(navItem('favorites', 'Favorites', state.favorites || 0,
-    library && filters.favorite,
-    () => setFilters({ platform: '', favorite: true, status: '', sort: 'title', q: '' })));
   renderPlatformFilter();
 }
 
@@ -1344,8 +1362,13 @@ function renderGrid() {
 
 const HOME_SHELF_LIMIT = 10;
 
+function hidePages() {
+  for (const id of ['home', 'search-page', 'platforms-page', 'collections-page'])
+    $('#' + id).classList.add('hidden');
+}
+
 function showHomeChrome() {
-  $('#search-page').classList.add('hidden');
+  hidePages();
   $('#home').classList.remove('hidden');
   $('#grid').classList.add('hidden');
   $('#toolbar').classList.add('hidden');
@@ -1355,8 +1378,7 @@ function showHomeChrome() {
 
 function enterLibrary() {
   state.page = 'library';
-  $('#search-page').classList.add('hidden');
-  $('#home').classList.add('hidden');
+  hidePages();
   $('#grid').classList.remove('hidden');
   $('#toolbar').classList.remove('hidden');
   renderNav();
@@ -1364,13 +1386,108 @@ function enterLibrary() {
 
 function showSearchChrome() {
   const hasQuery = Boolean(state.filters.q);
+  hidePages();
   $('#search-page').classList.remove('hidden');
-  $('#home').classList.add('hidden');
   $('#toolbar').classList.add('hidden');
   $('#grid').classList.toggle('hidden', !hasQuery);
   $('#load-more').classList.toggle('hidden', !hasQuery);
   if (!hasQuery)
     $('#empty').classList.add('hidden');
+}
+
+function showPlatformsChrome() {
+  hidePages();
+  $('#platforms-page').classList.remove('hidden');
+  $('#grid').classList.add('hidden');
+  $('#toolbar').classList.add('hidden');
+  $('#load-more').classList.add('hidden');
+  $('#empty').classList.add('hidden');
+}
+
+function showCollectionsChrome() {
+  hidePages();
+  $('#collections-page').classList.remove('hidden');
+  $('#grid').classList.add('hidden');
+  $('#toolbar').classList.add('hidden');
+  $('#load-more').classList.add('hidden');
+  $('#empty').classList.add('hidden');
+}
+
+function renderPlatformsPage() {
+  state.page = 'platforms';
+  showPlatformsChrome();
+  renderNav();
+  renderHead();
+  const page = $('#platforms-page');
+  page.replaceChildren();
+  const platforms = state.platforms
+    .filter((platform) => platform.count > 0)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  if (!platforms.length) {
+    page.append(el('p', 'tile-empty', 'No platforms detected yet.'));
+    return;
+  }
+  const grid = el('div', 'tile-grid');
+  for (const platform of platforms) {
+    const card = el('button', 'tile-card');
+    card.type = 'button';
+    const icon = el('span', 'tile-icon');
+    icon.append(systemIcon(platform.slug));
+    const text = el('span', 'tile-text');
+    text.append(el('strong', '', platform.name));
+    text.append(el('small', '',
+      `${platform.count.toLocaleString(UI_LOCALE)} ${platform.count === 1 ? 'game' : 'games'}`));
+    card.append(icon, text);
+    card.addEventListener('click', () => setFilters({
+      platform: platform.slug, favorite: false, status: '', sort: 'title', q: '',
+    }));
+    grid.append(card);
+  }
+  page.append(grid);
+}
+
+async function renderCollectionsPage() {
+  state.page = 'collections';
+  showCollectionsChrome();
+  renderNav();
+  renderHead();
+  const page = $('#collections-page');
+  page.replaceChildren(el('p', 'tile-empty', 'Loading collections…'));
+  try {
+    const [completed, unplayed] = await Promise.all([
+      api('/api/games?status=completed&limit=1'),
+      api('/api/games?status=unplayed&limit=1'),
+    ]);
+    const items = [
+      ['Favorites', state.favorites || 0, 'favorites',
+        () => setFilters({ favorite: true, platform: '', status: '', sort: 'title', q: '' })],
+      ['Playing', state.playing || 0, 'playing',
+        () => setFilters({ favorite: false, platform: '', status: 'playing', sort: 'recent', q: '' })],
+      ['Completed', completed.total || 0, 'completed',
+        () => setFilters({ favorite: false, platform: '', status: 'completed', sort: 'title', q: '' })],
+      ['Unplayed', unplayed.total || 0, 'unplayed',
+        () => setFilters({ favorite: false, platform: '', status: 'unplayed', sort: 'title', q: '' })],
+      ['Recently added', state.platformsTotal || 0, 'recent',
+        () => setFilters({ favorite: false, platform: '', status: '', sort: 'added', q: '' })],
+    ];
+    const grid = el('div', 'tile-grid');
+    for (const [title, count, icon, action] of items) {
+      const card = el('button', 'tile-card');
+      card.type = 'button';
+      const iconWrap = el('span', 'tile-icon');
+      iconWrap.append(systemIcon(icon));
+      const text = el('span', 'tile-text');
+      text.append(el('strong', '', title));
+      text.append(el('small', '',
+        `${Number(count).toLocaleString(UI_LOCALE)} ${count === 1 ? 'game' : 'games'}`));
+      card.append(iconWrap, text);
+      card.addEventListener('click', action);
+      grid.append(card);
+    }
+    page.replaceChildren(grid);
+  } catch (error) {
+    page.replaceChildren(el('p', 'tile-empty', error.message));
+  }
 }
 
 function homeShelf(title, games, onSeeAll) {
@@ -1453,6 +1570,16 @@ function setPage(page) {
     const input = $('#search-input');
     if (input) input.value = '';
     renderHome();
+    window.scrollTo({ top: 0 });
+    return;
+  }
+  if (page === 'platforms') {
+    renderPlatformsPage();
+    window.scrollTo({ top: 0 });
+    return;
+  }
+  if (page === 'collections') {
+    renderCollectionsPage();
     window.scrollTo({ top: 0 });
     return;
   }

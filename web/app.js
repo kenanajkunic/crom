@@ -994,6 +994,7 @@ async function loadGames(reset = true) {
   if (reset) {
     state.games = [];
     $('#view-sub').textContent = 'Scanning the shelf…';
+    if (!$('#grid').childElementCount) showGridSkeleton();
   }
   try {
     const data = await api(`/api/games?${queryString(filterParams(reset))}`);
@@ -1308,6 +1309,36 @@ function renderLoadMore() {
   more.textContent = `Load more (${Math.max(0, state.total - state.games.length).toLocaleString(UI_LOCALE)} left)`;
 }
 
+function skeletonCards(count) {
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < count; i++) {
+    const card = el('div', 'sk-card');
+    card.append(el('div', 'sk-art skeleton'));
+    card.append(el('div', 'sk-title skeleton'));
+    frag.append(card);
+  }
+  return frag;
+}
+
+function showGridSkeleton() {
+  const grid = $('#grid');
+  grid.replaceChildren(skeletonCards(12));
+}
+
+function homeSkeleton() {
+  const home = $('#home');
+  home.replaceChildren();
+  for (let i = 0; i < 2; i++) {
+    const section = el('section', 'home-shelf');
+    const head = el('div', 'home-shelf-head');
+    head.append(el('div', 'sk-label skeleton'));
+    const row = el('div', 'home-shelf-row');
+    row.append(skeletonCards(10));
+    section.append(head, row);
+    home.append(section);
+  }
+}
+
 function gameCard(game) {
   const selected = state.selected.has(game.id);
   const card = el('article', `card${state.selectMode ? ' selectable' : ''}${selected ? ' selected' : ''}`);
@@ -1610,7 +1641,7 @@ async function renderHome() {
   renderNav();
   renderHomeHead();
   const home = $('#home');
-  home.replaceChildren(el('p', 'home-loading', 'Loading your shelf…'));
+  homeSkeleton();
   const total = typeof state.platformsTotal === 'number'
     ? state.platformsTotal
     : state.total;

@@ -1383,6 +1383,16 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   .card:hover .art { transform: scale(1.04); }
 }
 
+.art img {
+  transition: filter 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+@media (hover: hover) {
+  .card:hover .art.playable img,
+  .card:focus-within .art.playable img {
+    filter: blur(1.5px) brightness(0.72) saturate(0.98);
+  }
+}
+
 .art::after {
   background: linear-gradient(
     180deg,
@@ -1411,6 +1421,45 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   color: var(--dim);
   font-size: 9px;
   letter-spacing: 0.02em;
+}
+
+.card-play {
+  left: 50%;
+  right: auto;
+  top: 50%;
+  bottom: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.9);
+  pointer-events: none;
+  transition: opacity 60ms linear,
+    transform 90ms cubic-bezier(0.2, 0, 0, 1);
+}
+.play-glyph {
+  width: 20px;
+  height: 23px;
+  background: currentColor;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  transform: translateX(2px);
+  filter: drop-shadow(0 2px 10px rgba(0, 0, 0, 0.55));
+}
+.card:hover .card-play,
+.card:focus-within .card-play {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+  pointer-events: auto;
+}
+.card-play:active {
+  transform: translate(-50%, -50%) scale(0.9);
+  transition-duration: 45ms;
 }
 
 .fav-btn {
@@ -1455,5 +1504,10 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 }
 
 @media (hover: none) {
+  .card-play {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1);
+    pointer-events: none;
+  }
   .fav-btn { opacity: 1; pointer-events: auto; }
 }

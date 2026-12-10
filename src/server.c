@@ -886,6 +886,9 @@ static int scan_libraries(long only_id, long *total, char *error,
 
 /* ---- library watcher ------------------------------------------------- */
 
+/* Defined with the rest of the state-file cleanup; used after scans. */
+static void prune_orphans(void);
+
 typedef struct {
     long id;
     unsigned long long signature;
@@ -985,9 +988,11 @@ static void *watch_libraries(void *unused)
         if (scan_libraries(0, &total, error, sizeof(error), 0) != 0)
             fprintf(stderr, "crom: watcher scan failed: %s\n",
                     error[0] ? error : "unknown error");
-        else
+        else {
             fprintf(stderr, "crom: library change detected, indexed %ld games\n",
                     total);
+            prune_orphans();
+        }
         watch_snapshot();
     }
     return NULL;
@@ -2373,6 +2378,103 @@ static int save_path(long game_id, const char *kind, const char *filename,
     return make_path(database.state_dir, relative, out, capacity);
 }
 
+/* ---- orphan cleanup -------------------------------------------------- */
+
+/* Remove the saves directory and cached disc archives for these games. */
+static void prune_game_files(const long *ids, size_t count)
+{
+    char directory[CROM_PATH_MAX];
+    if (make_path(database.state_dir, "saves", directory,
+                  sizeof(directory)) == 0) {
+        for (size_t i = 0; i < count; ++i) {
+            char path[CROM_PATH_MAX];
+            int written = snprintf(path, sizeof(path), "%s/%ld", directory,
+                                   ids[i]);
+            if (written > 0 && (size_t)written < sizeof(path))
+                rm_rf(path);
+        }
+    }
+    if (make_path(database.state_dir, "cache/romsets", directory,
+                  sizeof(directory)) != 0)
+        return;
+    DIR *romsets = opendir(directory);
+    if (!romsets)
+        return;
+    struct dirent *entry;
+    while ((entry = readdir(romsets)) != NULL) {
+        char *end = NULL;
+        long id = strtol(entry->d_name, &end, 10);
+        if (end == entry->d_name || *end != '-')
+            continue;
+        int match = 0;
+        for (size_t i = 0; i < count && !match; ++i)
+            match = ids[i] == id;
+        if (!match)
+            continue;
+        char path[CROM_PATH_MAX];
+        int written = snprintf(path, sizeof(path), "%s/%s", directory,
+                               entry->d_name);
+        if (written > 0 && (size_t)written < sizeof(path))
+            unlink(path);
+    }
+    closedir(romsets);
+}
+
+/* Sweep state files whose game no longer exists. Runs after a scan and after a
+   library is removed. When the database holds no games at all the mapping is
+   not trusted, so nothing is deleted. */
+static void prune_orphans(void)
+{
+    long total = 0;
+    if (db_game_count(&database, &total) != 0 || total == 0)
+        return;
+    char directory[CROM_PATH_MAX];
+    if (make_path(database.state_dir, "saves", directory,
+                  sizeof(directory)) != 0)
+        return;
+    DIR *saves = opendir(directory);
+    if (saves) {
+        struct dirent *entry;
+        while ((entry = readdir(saves)) != NULL) {
+            char *end = NULL;
+            long id = strtol(entry->d_name, &end, 10);
+            if (end == entry->d_name || *end || id <= 0)
+                continue;
+            if (db_game_exists(&database, id))
+                continue;
+            char path[CROM_PATH_MAX];
+            int written = snprintf(path, sizeof(path), "%s/%s", directory,
+                                   entry->d_name);
+            if (written > 0 && (size_t)written < sizeof(path) &&
+                rm_rf(path) == 0)
+                fprintf(stderr, "crom: removed saves for missing game %ld\n",
+                        id);
+        }
+        closedir(saves);
+    }
+    if (make_path(database.state_dir, "cache/romsets", directory,
+                  sizeof(directory)) != 0)
+        return;
+    DIR *romsets = opendir(directory);
+    if (!romsets)
+        return;
+    struct dirent *entry;
+    while ((entry = readdir(romsets)) != NULL) {
+        char *end = NULL;
+        long id = strtol(entry->d_name, &end, 10);
+        if (end == entry->d_name || *end != '-' || id <= 0)
+            continue;
+        if (db_game_exists(&database, id))
+            continue;
+        char path[CROM_PATH_MAX];
+        int written = snprintf(path, sizeof(path), "%s/%s", directory,
+                               entry->d_name);
+        if (written > 0 && (size_t)written < sizeof(path))
+            unlink(path);
+    }
+    closedir(romsets);
+}
+
 /* ---- save history ---------------------------------------------------- */
 
 #define CROM_SAVE_HISTORY_LIMIT 10
@@ -2982,6 +3084,17 @@ static enum MHD_Result api_add_library(struct MHD_Connection *connection)
 static enum MHD_Result api_remove_library(struct MHD_Connection *connection,
                                           long id)
 {
+    /* Collect the games first: removing the library cascades them away and
+       their saves and disc archives would otherwise be left behind. */
+    long *game_ids = NULL;
+    size_t game_count = 0;
+    char error[512] = {0};
+    if (db_library_game_ids(&database, id, &game_ids, &game_count, error,
+                            sizeof(error)) != 0) {
+        fprintf(stderr, "crom: %s\n", error[0] ? error : "cannot read games");
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          "cannot remove library");
+    }
     size_t index = 0;
     int found = 0;
     pthread_mutex_lock(&library_mutex);
@@ -2994,16 +3107,20 @@ static enum MHD_Result api_remove_library(struct MHD_Connection *connection,
     }
     if (!found) {
         pthread_mutex_unlock(&library_mutex);
+        free(game_ids);
         return send_error(connection, MHD_HTTP_NOT_FOUND, "library not found");
     }
     for (size_t i = index + 1; i < library_count; ++i)
         libraries[i - 1] = libraries[i];
     --library_count;
     pthread_mutex_unlock(&library_mutex);
-    if (db_remove_library(&database, id) != 0)
+    if (db_remove_library(&database, id) != 0) {
+        free(game_ids);
         return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                           "cannot remove library");
-    char error[512] = {0};
+    }
+    prune_game_files(game_ids, game_count);
+    free(game_ids);
     if (save_libraries_config(error, sizeof(error)) != 0)
         fprintf(stderr, "crom: %s\n", error);
     return send_ok(connection);
@@ -3015,6 +3132,8 @@ static enum MHD_Result api_scan(struct MHD_Connection *connection)
     long total = 0;
     char error[512] = {0};
     int result = scan_libraries(only, &total, error, sizeof(error), 1);
+    if (result == 0)
+        prune_orphans();
     strbuf body;
     sb_init(&body);
     sb_printf(&body, "{\"ok\":%s,\"games\":%ld", result == 0 ? "true" : "false",
@@ -3046,9 +3165,10 @@ static enum MHD_Result api_config(struct MHD_Connection *connection)
     strbuf body;
     sb_init(&body);
     sb_printf(&body,
-              "{\"version\":\"%s\",\"emulatorjs\":%s,\"auth\":%s,"
-              "\"writes\":%s}",
-              CROM_VERSION, emulator_available() ? "true" : "false",
+              "{\"version\":\"%s\",\"schema\":%d,\"emulatorjs\":%s,"
+              "\"auth\":%s,\"writes\":%s}",
+              CROM_VERSION, db_schema_version(&database),
+              emulator_available() ? "true" : "false",
               authentication.enabled ? "true" : "false",
               writes_allowed(connection) ? "true" : "false");
     enum MHD_Result result = send_json(connection, MHD_HTTP_OK, &body);
@@ -3575,6 +3695,8 @@ static enum MHD_Result finish_upload(struct MHD_Connection *connection,
             return send_error(connection, MHD_HTTP_BAD_REQUEST,
                               "image content does not match its extension");
         }
+        struct stat previous;
+        int existed = stat(state->destination, &previous) == 0;
         if (rename(state->temporary, state->destination) != 0)
             return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                               "cannot finish artwork upload");
@@ -3584,6 +3706,10 @@ static enum MHD_Result finish_upload(struct MHD_Connection *connection,
                                  sizeof(error));
         if (result != 0) {
             game_free(&game);
+            /* The row could not be updated, so a freshly created image would
+               never be referenced; remove it instead of leaving it behind. */
+            if (!existed)
+                unlink(state->destination);
             return send_error(connection, MHD_HTTP_NOT_FOUND,
                               "game not found");
         }
@@ -3602,8 +3728,9 @@ static enum MHD_Result finish_upload(struct MHD_Connection *connection,
                               "out of memory");
         }
         library_t library_entry;
-    library_t *library =
-        library_copy(game.library_id, &library_entry) ? &library_entry : NULL;
+        library_t *library =
+            library_copy(game.library_id, &library_entry) ? &library_entry
+                                                          : NULL;
         pthread_mutex_lock(&scan_mutex);
         result = db_update_metadata(&database, state->game_id, &game, error,
                                     sizeof(error));
@@ -3615,6 +3742,8 @@ static enum MHD_Result finish_upload(struct MHD_Connection *connection,
         pthread_mutex_unlock(&scan_mutex);
         if (result != 0) {
             game_free(&game);
+            if (!existed)
+                unlink(state->destination);
             return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                               error[0] ? error : "cannot update artwork");
         }
@@ -4200,8 +4329,12 @@ int main(int argc, char **argv)
         char scan_error[512] = {0};
         if (scan_libraries(0, &total, scan_error, sizeof(scan_error), 1) != 0)
             fprintf(stderr, "crom: scan warning: %s\n", scan_error);
-        else
+        else {
             fprintf(stderr, "crom: indexed %ld games\n", total);
+            /* Now that the index reflects the disk, drop state files whose
+               game no longer exists. */
+            prune_orphans();
+        }
     }
 
     if (watch && library_count) {

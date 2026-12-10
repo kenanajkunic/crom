@@ -1,6 +1,7 @@
 #include "crom.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -29,6 +30,37 @@ int path_within(const char *root, const char *candidate)
     if (candidate[length] == '\0' || candidate[length] == '/')
         return 1;
     return 0;
+}
+
+/* Delete a file or directory tree. Symlinks are removed, never followed, so
+   this cannot be used to escape the tree being cleaned. */
+int rm_rf(const char *path)
+{
+    struct stat info;
+    if (lstat(path, &info) != 0)
+        return errno == ENOENT ? 0 : -1;
+    if (!S_ISDIR(info.st_mode))
+        return unlink(path) == 0 ? 0 : -1;
+    DIR *directory = opendir(path);
+    if (!directory)
+        return -1;
+    int result = 0;
+    struct dirent *entry;
+    while ((entry = readdir(directory)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 ||
+            strcmp(entry->d_name, "..") == 0)
+            continue;
+        char child[CROM_PATH_MAX];
+        int written = snprintf(child, sizeof(child), "%s/%s", path,
+                               entry->d_name);
+        if (written < 0 || (size_t)written >= sizeof(child) ||
+            rm_rf(child) != 0)
+            result = -1;
+    }
+    closedir(directory);
+    if (rmdir(path) != 0 && errno != ENOENT)
+        result = -1;
+    return result;
 }
 
 int mkdir_p(const char *path, char *error, size_t error_size)

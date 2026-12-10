@@ -303,6 +303,14 @@ built-in monochrome glyph set.
 Library paths are canonicalised. Game paths are stored relative to their
 library root, so moving a library only requires updating its configured path.
 
+The database is versioned. Older files are upgraded automatically on start
+(and a database written by a newer crom is refused rather than modified), so
+upgrading the binary is enough.
+
+State files follow their games: removing a library deletes the saves and
+cached disc archives of its games, and after a scan any save directory or
+cached set whose game no longer exists is swept away.
+
 ## Security
 
 By default crom binds to `127.0.0.1` and only allows writes (uploads, scans,
@@ -383,6 +391,6 @@ a temporary port and exercises scanning, metadata editing, gamelist escaping
 and damaged-file repair, downloads, artwork validation, user updates, save
 upload/download/delete (including percent signs in filenames), ROM uploads,
 root-level gamelists, BIOS upload/download, cue/bin sidecar handling, on-demand
-disc archives, library management, cross-origin write rejection, conditional
-requests and Basic auth. It exits non-zero on the
-first failure and cleans up after itself.
+disc archives, library management, orphan cleanup, database schema upgrades,
+cross-origin write rejection, conditional requests and Basic auth. It exits
+non-zero on the first failure and cleans up after itself.

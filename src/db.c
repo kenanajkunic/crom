@@ -56,6 +56,11 @@ static int character_dir(const char *environment, const char *fallback_suffix,
     return written >= 0 && (size_t)written < capacity ? 0 : -1;
 }
 
+/* Schema version handled by `migrations`. Version 1 is the original layout;
+   version 2 removes the trigger from this baseline and rebuilds save_cores
+   with a cascading foreign key. */
+#define CROM_SCHEMA_VERSION 2
+
 static const char *schema =
     "PRAGMA journal_mode=WAL;"
     "PRAGMA synchronous=NORMAL;"
@@ -122,15 +127,87 @@ static const char *schema =
     "CREATE TABLE IF NOT EXISTS game_cores("
     " game_id INTEGER PRIMARY KEY REFERENCES games(id) ON DELETE CASCADE,"
     " core TEXT NOT NULL);"
-    "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);"
-    /* Keep the per-save core mapping in step with the save row itself, so a
-       delete is one atomic statement instead of two separate ones. */
-    "CREATE TRIGGER IF NOT EXISTS saves_drop_core AFTER DELETE ON saves"
-    " BEGIN"
-    " DELETE FROM save_cores WHERE game_id=OLD.game_id"
-    " AND kind=OLD.kind AND filename=OLD.filename;"
-    " END;"
-    "PRAGMA user_version=1;";
+    "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);";
+
+/* Ordered upgrades applied to databases created by older versions. Each entry
+   runs inside a transaction and stamps user_version on success, so an
+   interrupted upgrade is retried instead of leaving a half-migrated file. */
+typedef struct {
+    int version;
+    const char *label;
+    const char *sql;
+} migration_t;
+
+static const migration_t migrations[] = {
+    {2, "save cores cascade with their save",
+     "PRAGMA foreign_keys=OFF;"
+     "BEGIN IMMEDIATE;"
+     "CREATE TABLE save_cores_v2("
+     " game_id INTEGER NOT NULL,"
+     " kind TEXT NOT NULL,"
+     " filename TEXT NOT NULL,"
+     " core TEXT NOT NULL,"
+     " PRIMARY KEY(game_id,kind,filename),"
+     " FOREIGN KEY(game_id,kind,filename)"
+     " REFERENCES saves(game_id,kind,filename) ON DELETE CASCADE);"
+     /* Drop mappings that no longer have a save row. */
+     "INSERT INTO save_cores_v2(game_id,kind,filename,core)"
+     " SELECT c.game_id,c.kind,c.filename,c.core FROM save_cores c"
+     " WHERE EXISTS(SELECT 1 FROM saves s WHERE s.game_id=c.game_id"
+     " AND s.kind=c.kind AND s.filename=c.filename);"
+     "DROP TABLE save_cores;"
+     "ALTER TABLE save_cores_v2 RENAME TO save_cores;"
+     "DROP TRIGGER IF EXISTS saves_drop_core;"
+     /* Stamp the version in the same transaction, so a crash can never leave
+        an upgraded file that still claims to be the old version. */
+     "PRAGMA user_version=2;"
+     "COMMIT;"
+     "PRAGMA foreign_keys=ON;"},
+};
+
+#define MIGRATION_COUNT (sizeof(migrations) / sizeof(migrations[0]))
+
+int db_schema_version(crom_db *database)
+{
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db, "PRAGMA user_version", -1, &statement,
+                           NULL) != SQLITE_OK)
+        return -1;
+    int version = -1;
+    if (sqlite3_step(statement) == SQLITE_ROW)
+        version = sqlite3_column_int(statement, 0);
+    sqlite3_finalize(statement);
+    return version;
+}
+
+static int apply_migrations(crom_db *database, int version, char *error,
+                            size_t error_size)
+{
+    for (size_t i = 0; i < MIGRATION_COUNT; ++i) {
+        const migration_t *migration = &migrations[i];
+        if (migration->version <= version)
+            continue;
+        char *message = NULL;
+        if (sqlite3_exec(database->db, migration->sql, NULL, NULL, &message) !=
+            SQLITE_OK) {
+            if (error && error_size)
+                snprintf(error, error_size, "cannot upgrade database to "
+                         "version %d (%s): %s", migration->version,
+                         migration->label,
+                         message ? message : sqlite3_errmsg(database->db));
+            sqlite3_free(message);
+            sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);
+            sqlite3_exec(database->db, "PRAGMA foreign_keys=ON", NULL, NULL,
+                         NULL);
+            return -1;
+        }
+        sqlite3_free(message);
+        fprintf(stderr, "crom: upgraded database to version %d (%s)\n",
+                migration->version, migration->label);
+        version = migration->version;
+    }
+    return 0;
+}
 
 int db_open(crom_db *database, char *error, size_t error_size)
 {
@@ -161,6 +238,22 @@ int db_open(crom_db *database, char *error, size_t error_size)
         return -1;
     }
     sqlite3_busy_timeout(database->db, 10000);
+    int version = db_schema_version(database);
+    if (version < 0) {
+        if (error && error_size)
+            snprintf(error, error_size, "cannot read database version: %s",
+                     sqlite3_errmsg(database->db));
+        db_close(database);
+        return -1;
+    }
+    if (version > CROM_SCHEMA_VERSION) {
+        if (error && error_size)
+            snprintf(error, error_size,
+                     "database was upgraded by a newer crom (version %d, this "
+                     "build understands %d)", version, CROM_SCHEMA_VERSION);
+        db_close(database);
+        return -1;
+    }
     char *message = NULL;
     if (sqlite3_exec(database->db, schema, NULL, NULL, &message) != SQLITE_OK) {
         if (error && error_size)
@@ -172,6 +265,22 @@ int db_open(crom_db *database, char *error, size_t error_size)
     }
     sqlite3_free(message);
     message = NULL;
+    /* The baseline above always creates the version 1 layout, so a brand-new
+       file starts at 1 and every later version arrives through migrations. */
+    if (version < 1) {
+        version = 1;
+        if (sqlite3_exec(database->db, "PRAGMA user_version=1", NULL, NULL,
+                         NULL) != SQLITE_OK) {
+            if (error && error_size)
+                snprintf(error, error_size, "cannot record database version");
+            db_close(database);
+            return -1;
+        }
+    }
+    if (apply_migrations(database, version, error, error_size) != 0) {
+        db_close(database);
+        return -1;
+    }
     /* The scanner gets its own connection so its long write transaction
        stays isolated from request writes. WAL is already enabled on the
        database file; foreign keys must be re-enabled per connection. */
@@ -1572,6 +1681,57 @@ int db_library_game_count(crom_db *database, long library_id, long *count)
     if (sqlite3_step(statement) == SQLITE_ROW)
         *count = (long)sqlite3_column_int64(statement, 0);
     sqlite3_finalize(statement);
+    return 0;
+}
+
+int db_game_count(crom_db *database, long *count)
+{
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db, "SELECT COUNT(*) FROM games", -1,
+                           &statement, NULL) != SQLITE_OK)
+        return -1;
+    *count = 0;
+    if (sqlite3_step(statement) == SQLITE_ROW)
+        *count = (long)sqlite3_column_int64(statement, 0);
+    sqlite3_finalize(statement);
+    return 0;
+}
+
+int db_library_game_ids(crom_db *database, long library_id, long **ids,
+                        size_t *count, char *error, size_t error_size)
+{
+    *ids = NULL;
+    *count = 0;
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "SELECT id FROM games WHERE library_id=?1", -1, &statement,
+            NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot read games");
+        return -1;
+    }
+    sqlite3_bind_int64(statement, 1, library_id);
+    long *list = NULL;
+    size_t used = 0;
+    int step;
+    while ((step = sqlite3_step(statement)) == SQLITE_ROW) {
+        long *grown = realloc(list, (used + 1) * sizeof(*grown));
+        if (!grown) {
+            free(list);
+            sqlite3_finalize(statement);
+            set_error(error, error_size, "out of memory");
+            return -1;
+        }
+        list = grown;
+        list[used++] = (long)sqlite3_column_int64(statement, 0);
+    }
+    sqlite3_finalize(statement);
+    if (step != SQLITE_DONE) {
+        free(list);
+        set_db_error(error, error_size, database->db, "cannot read games");
+        return -1;
+    }
+    *ids = list;
+    *count = used;
     return 0;
 }
 

@@ -151,6 +151,9 @@ libraries=$(curl -fsS "$BASE/api/libraries")
 check_contains "library listed" "$libraries" '"name":"Smoke"'
 check_contains "library count" "$libraries" '"count":2'
 
+config=$(curl -fsS "$BASE/api/config")
+check_contains "config reports schema version" "$config" '"schema":2'
+
 platforms=$(curl -fsS "$BASE/api/platforms")
 check_contains "platform summary total" "$platforms" '"total":2'
 check_contains "nes platform" "$platforms" '"slug":"nes"'
@@ -525,7 +528,50 @@ else
     cat "$TMP/roms2/gamelist.xml" 2>/dev/null || true
 fi
 
+printf 'SONICSAVE' | curl -fsS -X POST --data-binary @- \
+    "$BASE/api/games/$sonic_id/saves?kind=save&filename=sonic.srm" >/dev/null
+SONIC_SAVES="$TMP/state/crom/saves/$sonic_id"
+if [ -d "$SONIC_SAVES" ]; then
+    ok "save directory created"
+else
+    bad "save directory created"
+fi
+
+printf '==> orphan cleanup\n'
+mkdir -p "$TMP/state/crom/saves/99999/save"
+printf 'ORPHAN' > "$TMP/state/crom/saves/99999/save/orphan.srm"
+mkdir -p "$TMP/state/crom/cache/romsets"
+printf 'ZIP' > "$TMP/state/crom/cache/romsets/99999-0000000000000000.zip"
+printf 'ZIP' > "$TMP/state/crom/cache/romsets/$sonic_id-0000000000000000.zip"
+curl -fsS -X POST "$BASE/api/scan" >/dev/null
+if [ ! -d "$TMP/state/crom/saves/99999" ]; then
+    ok "scan removes saves for missing games"
+else
+    bad "scan removes saves for missing games"
+fi
+if [ ! -f "$TMP/state/crom/cache/romsets/99999-0000000000000000.zip" ]; then
+    ok "scan removes cached discs for missing games"
+else
+    bad "scan removes cached discs for missing games"
+fi
+if [ -f "$TMP/state/crom/cache/romsets/$sonic_id-0000000000000000.zip" ]; then
+    ok "scan keeps cached discs for existing games"
+else
+    bad "scan keeps cached discs for existing games"
+fi
+
 curl -fsS -X DELETE "$BASE/api/libraries/$library_id" >/dev/null
+if [ ! -d "$SONIC_SAVES" ]; then
+    ok "library removal deletes its saves"
+else
+    bad "library removal deletes its saves"
+fi
+if [ ! -f "$TMP/state/crom/cache/romsets/$sonic_id-0000000000000000.zip" ]; then
+    ok "library removal deletes its cached discs"
+else
+    bad "library removal deletes its cached discs"
+fi
+
 libraries=$(curl -fsS "$BASE/api/libraries")
 if [ "$(printf '%s' "$libraries" | grep -c '"name":"Second"')" = "0" ]; then
     ok "library removed"

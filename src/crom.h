@@ -135,6 +135,10 @@ int db_set_game_core(crom_db *database, long game_id, const char *core);
 int db_set_save_core(crom_db *database, long game_id, const char *kind,
                      const char *filename, const char *core);
 int db_library_game_count(crom_db *database, long library_id, long *count);
+int db_game_count(crom_db *database, long *count);
+int db_schema_version(crom_db *database);
+int db_library_game_ids(crom_db *database, long library_id, long **ids,
+                        size_t *count, char *error, size_t error_size);
 int db_libraries_json(crom_db *database, strbuf *out, char *error,
                       size_t error_size);
 
@@ -176,6 +180,7 @@ int make_path(const char *base, const char *relative, char *out,
               size_t capacity);
 int path_within(const char *root, const char *candidate);
 int mkdir_p(const char *path, char *error, size_t error_size);
+int rm_rf(const char *path);
 char *read_file(const char *path, size_t *size);
 int write_file_atomic(const char *path, const char *data, size_t size);
 void sanitize_filename(const char *input, char *out, size_t capacity);

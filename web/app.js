@@ -80,6 +80,7 @@ function shortPlatform(slug) {
    shortcuts and the platform families. */
 const SYSTEM_ICONS = {
   home: '<path d="m3.5 10.5 8.5-7 8.5 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5h4v5"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
   all: '<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>',
   favorites: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 16.9 6.6 19.8l1-6.1L3.2 9.4l6.1-.9Z"/>',
   playing: '<path d="M9 5.5v13l9-6.5Z"/>',
@@ -916,6 +917,25 @@ async function loadAll() {
       await renderHome();
       if (returning && returning.detail)
         openDetail(returning.detail);
+    } else if (state.page === 'search') {
+      const input = $('#search-input');
+      if (input) input.value = state.filters.q || '';
+      showSearchChrome();
+      renderNav();
+      if (state.filters.q) {
+        await loadGames(true);
+      } else {
+        state.games = [];
+        state.total = 0;
+        showSearchChrome();
+        renderHead();
+      }
+      if (returning) {
+        if (returning.scroll)
+          requestAnimationFrame(() => window.scrollTo(0, returning.scroll));
+        if (returning.detail)
+          openDetail(returning.detail);
+      }
     } else {
       await loadGames(true);
       if (returning) {
@@ -963,7 +983,8 @@ function filterParams(reset) {
 
 async function loadGames(reset = true) {
   if (state.loading) return;
-  enterLibrary();
+  if (state.page === 'search') showSearchChrome();
+  else enterLibrary();
   state.loading = true;
   if (reset) {
     state.games = [];
@@ -1037,6 +1058,21 @@ function renderHead() {
     renderHomeHead();
     return;
   }
+  if (state.page === 'search') {
+    const query = state.filters.q || '';
+    $('#view-title').textContent = 'Search';
+    $('#view-eyebrow').textContent = 'Library';
+    $('#view-sub').textContent = query
+      ? `${state.total.toLocaleString(UI_LOCALE)} ` +
+        `${state.total === 1 ? 'result' : 'results'} for “${query}”`
+      : 'Search by title or filename';
+    const hint = $('#search-hint');
+    if (hint) {
+      hint.textContent = 'Start typing to search your collection.';
+      hint.classList.toggle('hidden', Boolean(query));
+    }
+    return;
+  }
   const view = activeView();
   $('#view-title').textContent = view.title;
   $('#view-eyebrow').textContent = view.eyebrow;
@@ -1101,12 +1137,14 @@ function renderNav() {
   const library = state.page === 'library';
   main.append(navItem('home', 'Home', null, state.page === 'home',
     () => setPage('home')));
+  main.append(navItem('search', 'Search', null, state.page === 'search',
+    () => setPage('search')));
   main.append(navItem('all', 'All games', state.platforms.reduce((n, p) => n + p.count, 0),
     library && !filters.platform && !filters.favorite && !filters.status && filters.sort !== 'recent',
-    () => setFilters({ platform: '', favorite: false, status: '', sort: 'title' })));
+    () => setFilters({ platform: '', favorite: false, status: '', sort: 'title', q: '' })));
   main.append(navItem('favorites', 'Favorites', state.favorites || 0,
     library && filters.favorite,
-    () => setFilters({ platform: '', favorite: true, status: '', sort: 'title' })));
+    () => setFilters({ platform: '', favorite: true, status: '', sort: 'title', q: '' })));
   renderPlatformFilter();
 }
 
@@ -1117,7 +1155,7 @@ function renderChips() {
   const filters = state.filters;
   const chips = [];
   if (filters.platform) chips.push([platformName(filters.platform), () => setFilters({ platform: '' })]);
-  if (filters.q) chips.push([`“${filters.q}”`, () => { state.filters.q = ''; $('#search').value = ''; setFilters({}); }]);
+  if (filters.q) chips.push([`“${filters.q}”`, () => { state.filters.q = ''; $('#search-input').value = ''; setFilters({}); }]);
   if (filters.favorite) chips.push(['Favorites', () => setFilters({ favorite: false })]);
   if (filters.status) chips.push([STATUS_LABELS[filters.status] || filters.status, () => setFilters({ status: '' })]);
   if (filters.sort === 'recent') chips.push(['Recently played', () => setFilters({ sort: 'title' })]);
@@ -1307,6 +1345,7 @@ function renderGrid() {
 const HOME_SHELF_LIMIT = 10;
 
 function showHomeChrome() {
+  $('#search-page').classList.add('hidden');
   $('#home').classList.remove('hidden');
   $('#grid').classList.add('hidden');
   $('#toolbar').classList.add('hidden');
@@ -1316,10 +1355,22 @@ function showHomeChrome() {
 
 function enterLibrary() {
   state.page = 'library';
+  $('#search-page').classList.add('hidden');
   $('#home').classList.add('hidden');
   $('#grid').classList.remove('hidden');
   $('#toolbar').classList.remove('hidden');
   renderNav();
+}
+
+function showSearchChrome() {
+  const hasQuery = Boolean(state.filters.q);
+  $('#search-page').classList.remove('hidden');
+  $('#home').classList.add('hidden');
+  $('#toolbar').classList.add('hidden');
+  $('#grid').classList.toggle('hidden', !hasQuery);
+  $('#load-more').classList.toggle('hidden', !hasQuery);
+  if (!hasQuery)
+    $('#empty').classList.add('hidden');
 }
 
 function homeShelf(title, games, onSeeAll) {
@@ -1396,16 +1447,38 @@ async function renderHome() {
 }
 
 function setPage(page) {
+  closeDetail();
   if (page === 'home') {
-    closeDetail();
+    state.filters.q = '';
+    const input = $('#search-input');
+    if (input) input.value = '';
     renderHome();
     window.scrollTo({ top: 0 });
-  } else {
-    state.page = 'library';
-    enterLibrary();
-    renderNav();
-    loadGames(true);
+    return;
   }
+  if (page === 'search') {
+    state.page = 'search';
+    const input = $('#search-input');
+    if (input) input.value = state.filters.q || '';
+    showSearchChrome();
+    renderNav();
+    if (state.filters.q) {
+      loadGames(true);
+    } else {
+      state.games = [];
+      state.total = 0;
+      showSearchChrome();
+      renderHead();
+    }
+    if (input) input.focus();
+    window.scrollTo({ top: 0 });
+    return;
+  }
+  state.page = 'library';
+  state.filters.q = '';
+  enterLibrary();
+  renderNav();
+  loadGames(true);
 }
 
 function renderList() {
@@ -2035,10 +2108,12 @@ function restoreLibrary() {
     try { sessionStorage.removeItem(LIBRARY_RETURN_KEY); } catch (_) { /* ignore */ }
   }
   if (!saved) return null;
-  state.page = saved.page === 'library' ? 'library' : 'home';
+  state.page = ['library', 'search'].includes(saved.page)
+    ? saved.page
+    : 'home';
   if (saved.filters) {
     state.filters = { ...state.filters, ...saved.filters };
-    $('#search').value = state.filters.q || '';
+    $('#search-input').value = state.filters.q || '';
     $('#sort').value = state.filters.sort || 'title';
     $('#status-filter').value = state.filters.status || '';
   }
@@ -3389,19 +3464,33 @@ function setView(view) {
 
 function bindEvents() {
   let searchTimer = null;
-  $('#search').addEventListener('input', (event) => {
+  const searchInput = $('#search-input');
+  searchInput.addEventListener('input', (event) => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
-      state.filters.q = event.target.value.trim();
-      renderChips();
+      const query = event.target.value.trim();
+      state.filters.q = query;
+      if (!query) {
+        state.games = [];
+        state.total = 0;
+        showSearchChrome();
+        renderHead();
+        return;
+      }
       loadGames(true);
     }, 240);
   });
-  $('#search').addEventListener('keydown', (event) => {
+  searchInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {
       clearTimeout(searchTimer);
       state.filters.q = event.target.value.trim();
-      loadGames(true);
+      if (state.filters.q) loadGames(true);
+      else {
+        state.games = [];
+        state.total = 0;
+        showSearchChrome();
+        renderHead();
+      }
     }
   });
   $('#platform-filter').addEventListener('change', (event) => {
@@ -3432,9 +3521,19 @@ function bindEvents() {
   $('#overlay').addEventListener('click', closeDetail);
   $('#empty-action').addEventListener('click', () => {
     if (!state.libraries.length) return openManage();
+    if (state.page === 'search') {
+      $('#search-input').value = '';
+      state.filters.q = '';
+      state.games = [];
+      state.total = 0;
+      showSearchChrome();
+      renderHead();
+      $('#search-input').focus();
+      return;
+    }
     const hasFilters = state.filters.q || state.filters.platform || state.filters.favorite || state.filters.status || state.filters.sort === 'recent';
     if (hasFilters) {
-      $('#search').value = '';
+      $('#search-input').value = '';
       state.filters = { platform: '', q: '', favorite: false, status: '', sort: 'title', library: 0 };
       $('#sort').value = 'title';
       renderNav();
@@ -3462,13 +3561,11 @@ function bindEvents() {
       closeModal();
       if (state.selectMode) setSelectMode(false);
     }
-    if (event.key === '/' && !typing) {
+    if ((event.key === '/' && !typing) ||
+        ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k')) {
       event.preventDefault();
-      $('#search').focus();
-    }
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-      event.preventDefault();
-      $('#search').focus();
+      if (state.page === 'search') $('#search-input').focus();
+      else setPage('search');
     }
   });
 }

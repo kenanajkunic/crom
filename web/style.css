@@ -144,6 +144,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   backdrop-filter: blur(10px);
 }
 .topbar .brand { padding: 0; flex: 0 0 auto; }
+.topbar .top-actions { margin-left: auto; }
 .topbar .brand-mark { width: 30px; height: 30px; }
 .topbar .brand-text strong { font-size: 21px; }
 .top-nav { flex: 0 0 auto; }
@@ -179,6 +180,26 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   font-family: var(--mono); font-size: 9.5px; color: var(--dim);
   border: 1px solid var(--line); border-radius: 3px;
   padding: 1px 5px;
+}
+
+.search-page {
+  padding: 8px 0 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.search-page .search {
+  max-width: 760px;
+  margin: 0 auto;
+  height: 46px;
+  background: var(--panel);
+}
+.search-page .search input { font-size: 15px; }
+.search-hint {
+  margin: 9px 0 0;
+  color: var(--dim);
+  font-family: var(--mono);
+  font-size: 10px;
+  text-align: center;
 }
 .select-wrap { position: relative; }
 .select-wrap select {

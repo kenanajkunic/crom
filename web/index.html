@@ -21,11 +21,6 @@
         <nav class="top-nav" aria-label="Library">
           <div id="nav-main"></div>
         </nav>
-        <label class="search">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.35-4.35M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"/></svg>
-          <input id="search" type="search" placeholder="Search your collection…" autocomplete="off" spellcheck="false">
-          <kbd>/</kbd>
-        </label>
         <div class="top-actions">
           <button class="btn primary" id="upload-btn">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7 9m5-5 5 5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
@@ -57,6 +52,15 @@
           <h1 id="view-title">All games</h1>
           <p class="view-sub" id="view-sub">Loading your library…</p>
         </div>
+      </section>
+
+      <section class="search-page hidden" id="search-page">
+        <label class="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.35-4.35M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"/></svg>
+          <input id="search-input" type="search" placeholder="Search by title or filename…" autocomplete="off" spellcheck="false">
+          <kbd>/</kbd>
+        </label>
+        <p class="search-hint" id="search-hint">Start typing to search your collection.</p>
       </section>
 
       <div class="toolbar" id="toolbar">

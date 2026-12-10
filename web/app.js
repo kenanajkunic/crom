@@ -1151,7 +1151,6 @@ function setFilters(patch) {
   renderNav();
   renderChips();
   loadGames(true);
-  if (window.innerWidth <= 780) $('#sidebar').classList.remove('open');
 }
 
 /* ---------- grid ---------- */
@@ -3430,7 +3429,6 @@ function bindEvents() {
   $('#scan-btn').addEventListener('click', rescan);
   $('#select-btn').addEventListener('click', () => setSelectMode(!state.selectMode));
   $('#manage-btn').addEventListener('click', openManage);
-  $('#menu-btn').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
   $('#overlay').addEventListener('click', closeDetail);
   $('#empty-action').addEventListener('click', () => {
     if (!state.libraries.length) return openManage();
@@ -3463,7 +3461,6 @@ function bindEvents() {
       closeDetail();
       closeModal();
       if (state.selectMode) setSelectMode(false);
-      $('#sidebar').classList.remove('open');
     }
     if (event.key === '/' && !typing) {
       event.preventDefault();

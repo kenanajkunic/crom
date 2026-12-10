@@ -3,8 +3,8 @@
 A small, self-hosted ROM manager in the spirit of RomM — written as a single C
 binary with a static vanilla-JS front end. Point it at one or more folders of
 ROMs and it gives you a browsable library with metadata, box art, search,
-downloads, saves, save states, favorites, play status, uploads and in-browser
-play through EmulatorJS.
+grid and list views, status filters, downloads, saves, save states, favorites,
+play status, uploads and in-browser play through EmulatorJS.
 
 Everything runs on your machine. There is no account system and no telemetry.
 Metadata lives in `gamelist.xml` files next to your ROMs. Optional, click-only

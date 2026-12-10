@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0b0d10">
+  <meta name="theme-color" content="#0d0e10">
   <title>crom</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
@@ -40,16 +40,6 @@
           <input id="search" type="search" placeholder="Search your collection…" autocomplete="off" spellcheck="false">
           <kbd>/</kbd>
         </label>
-        <label class="select-wrap" title="Sort">
-          <select id="sort">
-            <option value="title">A → Z</option>
-            <option value="added">Recently added</option>
-            <option value="year">Release year</option>
-            <option value="rating">Rating</option>
-            <option value="recent">Recently played</option>
-            <option value="size">Largest</option>
-          </select>
-        </label>
         <div class="top-actions">
           <button class="btn primary" id="upload-btn">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7 9m5-5 5 5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
@@ -76,7 +66,40 @@
         <div class="quick-stats" id="quick-stats"></div>
       </section>
 
-      <div class="filter-chips" id="filter-chips"></div>
+      <div class="toolbar">
+        <div class="toolbar-left" id="filter-chips"></div>
+        <div class="toolbar-right">
+          <label class="select-wrap" title="Status">
+            <select id="status-filter">
+              <option value="">All statuses</option>
+              <option value="unplayed">Not played</option>
+              <option value="playing">Playing</option>
+              <option value="completed">Completed</option>
+              <option value="on_hold">On hold</option>
+              <option value="dropped">Dropped</option>
+              <option value="replay">Replay</option>
+            </select>
+          </label>
+          <label class="select-wrap" title="Sort">
+            <select id="sort">
+              <option value="title">A → Z</option>
+              <option value="added">Recently added</option>
+              <option value="year">Release year</option>
+              <option value="rating">Rating</option>
+              <option value="recent">Recently played</option>
+              <option value="size">Largest</option>
+            </select>
+          </label>
+          <div class="view-toggle" role="group" aria-label="View">
+            <button type="button" id="view-grid" title="Grid view" aria-label="Grid view" class="active">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>
+            </button>
+            <button type="button" id="view-list" title="List view" aria-label="List view">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
 
       <div class="bulk-bar hidden" id="bulk-bar" aria-live="polite"></div>
 

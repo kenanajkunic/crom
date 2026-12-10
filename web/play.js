@@ -315,7 +315,7 @@ async function startEmulator() {
   }
   window.EJS_pathtodata = '/emulatorjs/';
   window.EJS_startOnLoaded = true;
-  window.EJS_color = '#74f2b4';
+  window.EJS_color = '#e4572e';
   window.EJS_language = 'en-US';
   /* Only the PSP and DOS cores require threads. Enabling threaded cores for
      everything makes old systems use heavier builds and needs the matching

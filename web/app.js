@@ -19,6 +19,13 @@ const state = {
   artStamp: 0,
   selectMode: false,
   selected: new Set(),
+  view: (() => {
+    try {
+      return localStorage.getItem('crom.view') === 'list' ? 'list' : 'grid';
+    } catch (_) {
+      return 'grid';
+    }
+  })(),
 };
 
 const STATUS_LABELS = {
@@ -793,8 +800,13 @@ async function loadGames(reset = true) {
 function activeView() {
   const { platform, favorite, status, sort } = state.filters;
   if (favorite) return { title: 'Favorites', eyebrow: 'Collection' };
-  if (status === 'playing') return { title: 'Playing now', eyebrow: 'Collection' };
   if (platform) return { title: platformName(platform), eyebrow: 'Platform' };
+  if (status) {
+    return {
+      title: status === 'playing' ? 'Playing now' : (STATUS_LABELS[status] || status),
+      eyebrow: 'Status',
+    };
+  }
   if (sort === 'recent') return { title: 'Recently played', eyebrow: 'Collection' };
   return { title: 'All games', eyebrow: 'Collection' };
 }
@@ -808,7 +820,8 @@ function renderHead() {
   if (state.filters.q) parts.push(`matching “${state.filters.q}”`);
   if (state.filters.platform) parts.push(`on ${platformName(state.filters.platform)}`);
   if (state.filters.favorite) parts.push('in your favorites');
-  if (state.filters.status === 'playing') parts.push('in progress');
+  if (state.filters.status)
+    parts.push(STATUS_LABELS[state.filters.status] || state.filters.status);
   $('#view-sub').textContent = parts.join(' ');
 
   const known = state.platforms.filter((p) => p.count > 0).length;
@@ -916,6 +929,9 @@ function setFilters(patch) {
   const sortSelect = $('#sort');
   if (sortSelect && sortSelect.value !== state.filters.sort)
     sortSelect.value = state.filters.sort;
+  const statusSelect = $('#status-filter');
+  if (statusSelect && statusSelect.value !== (state.filters.status || ''))
+    statusSelect.value = state.filters.status || '';
   /* A filter change hides games; keeping hidden selections could apply bulk
      actions to things the user cannot see. */
   state.selected.clear();
@@ -935,7 +951,7 @@ function placeholder(game) {
   return box;
 }
 
-function artElement(game, withHint = true) {
+function artElement(game) {
   const art = el('div', 'art');
   if (game.art && game.art.box) {
     const img = el('img');
@@ -950,8 +966,6 @@ function artElement(game, withHint = true) {
   } else {
     art.append(placeholder(game));
   }
-  const tag = el('span', 'platform-tag', shortPlatform(game.platform));
-  art.append(tag);
   const favorite = el('button', `fav-btn${game.favorite ? ' on' : ''}`);
   favorite.type = 'button';
   favorite.textContent = '★';
@@ -962,10 +976,15 @@ function artElement(game, withHint = true) {
     toggleFavorite(game);
   });
   art.append(favorite);
-  if (withHint && game.core) {
-    const hint = el('div', 'play-hint');
-    hint.append(el('span', '', '▶'));
-    art.append(hint);
+  if (game.core) {
+    const play = el('button', 'card-play');
+    play.type = 'button';
+    play.append(el('span', '', '▶'), document.createTextNode('Play'));
+    play.addEventListener('click', (event) => {
+      event.stopPropagation();
+      playGame(game);
+    });
+    art.append(play);
   }
   if (game.status && game.status !== 'unplayed') {
     art.append(el('span', `status-dot ${game.status}`));
@@ -973,8 +992,49 @@ function artElement(game, withHint = true) {
   return art;
 }
 
+function cardMeta(game) {
+  const meta = el('p', 'card-meta');
+  const bits = [shortPlatform(game.platform)];
+  if (game.year) bits.push(String(game.year));
+  if (game.region) bits.push(game.region);
+  bits.forEach((bit, index) => {
+    if (index) meta.append(el('span', 'dot', '·'));
+    meta.append(el('span', '', bit));
+  });
+  return meta;
+}
+
+function renderEmptyState() {
+  const empty = $('#empty');
+  const hasFilters = Boolean(state.filters.q || state.filters.platform || state.filters.favorite || state.filters.status || state.filters.sort === 'recent');
+  if (!state.games.length) {
+    empty.classList.remove('hidden');
+    const noLibraries = state.libraries.length === 0;
+    $('#empty-title').textContent = noLibraries ? 'Add your first library' : hasFilters ? 'Nothing matches' : 'No games yet';
+    $('#empty-text').textContent = noLibraries
+      ? 'Give crom a folder of ROMs. It will detect platforms, artwork, gamelist.xml metadata and save files.'
+      : hasFilters
+        ? 'Try a different platform, clear the search, or rescan the library.'
+        : 'Drop ROMs into a library folder, then rescan. You can also upload a game directly.';
+    $('#empty-action').textContent = noLibraries ? 'Add a library' : hasFilters ? 'Clear filters' : 'Upload a game';
+  } else {
+    empty.classList.add('hidden');
+  }
+}
+
+function renderLoadMore() {
+  const more = $('#load-more');
+  more.classList.toggle('hidden', state.games.length >= state.total || !state.games.length);
+  more.textContent = `Load more (${Math.max(0, state.total - state.games.length).toLocaleString(UI_LOCALE)} left)`;
+}
+
 function renderGrid() {
+  if (state.view === 'list') {
+    renderList();
+    return;
+  }
   const grid = $('#grid');
+  grid.className = 'grid';
   grid.replaceChildren();
   const fragment = document.createDocumentFragment();
   for (const game of state.games) {
@@ -993,16 +1053,7 @@ function renderGrid() {
 
     const body = el('div', 'card-body');
     body.append(el('h3', 'card-title', game.title));
-    const meta = el('p', 'card-meta');
-    const bits = [];
-    if (game.year) bits.push(String(game.year));
-    if (game.region) bits.push(game.region);
-    if (!bits.length) bits.push(game.platform.toUpperCase());
-    bits.forEach((bit, index) => {
-      if (index) meta.append(el('span', 'dot', '·'));
-      meta.append(el('span', '', bit));
-    });
-    body.append(meta);
+    body.append(cardMeta(game));
     card.append(body);
 
     card.addEventListener('click', () => {
@@ -1022,33 +1073,102 @@ function renderGrid() {
     fragment.append(card);
   }
   grid.append(fragment);
+  renderEmptyState();
+  renderLoadMore();
+}
 
-  const empty = $('#empty');
-  const hasFilters = Boolean(state.filters.q || state.filters.platform || state.filters.favorite || state.filters.status || state.filters.sort === 'recent');
-  if (!state.games.length) {
-    empty.classList.remove('hidden');
-    const noLibraries = state.libraries.length === 0;
-    $('#empty-title').textContent = noLibraries ? 'Add your first library' : hasFilters ? 'Nothing matches' : 'No games yet';
-    $('#empty-text').textContent = noLibraries
-      ? 'Give crom a folder of ROMs. It will detect platforms, artwork, gamelist.xml metadata and save files.'
-      : hasFilters
-        ? 'Try a different platform, clear the search, or rescan the library.'
-        : 'Drop ROMs into a library folder, then rescan. You can also upload a game directly.';
-    $('#empty-action').textContent = noLibraries ? 'Add a library' : hasFilters ? 'Clear filters' : 'Upload a game';
-  } else {
-    empty.classList.add('hidden');
+function renderList() {
+  const list = $('#grid');
+  list.className = 'game-list';
+  list.replaceChildren();
+  const head = el('div', 'game-list-head');
+  for (const label of ['', '', 'Title', 'Platform', 'Year', 'Status', ''])
+    head.append(el('span', '', label));
+  if (state.games.length)
+    list.append(head);
+
+  for (const game of state.games) {
+    const selected = state.selected.has(game.id);
+    const row = el('div', `game-row${selected ? ' selected' : ''}`);
+    row.tabIndex = 0;
+    row.dataset.id = String(game.id);
+    row.setAttribute('role', 'button');
+    row.setAttribute('aria-label', game.title);
+    if (state.selectMode) {
+      row.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      row.setAttribute('aria-label', `${game.title}${selected ? ', selected' : ''}`);
+    }
+    row.append(el('span', `select-check${state.selectMode ? '' : ' invisible'}`, selected ? '✓' : ''));
+
+    const cover = el('div', 'row-cover');
+    if (game.art && game.art.box) {
+      const img = el('img');
+      img.loading = 'lazy';
+      img.alt = '';
+      img.src = artUrl(game, 'box');
+      cover.append(img);
+    } else {
+      cover.append(el('span', 'row-cover-mark', shortPlatform(game.platform)));
+    }
+    row.append(cover);
+
+    const main = el('div', 'row-main');
+    main.append(el('div', 'row-title', game.title));
+    const metaBits = [];
+    if (game.region) metaBits.push(game.region);
+    if (game.size) metaBits.push(formatSize(game.size));
+    if (game.lastPlayed) metaBits.push(`Played ${formatDate(game.lastPlayed)}`);
+    main.append(el('div', 'row-meta', metaBits.join(' · ')));
+    row.append(main);
+
+    row.append(el('div', 'row-cell platform', platformName(game.platform)));
+    row.append(el('div', 'row-cell year', game.year ? String(game.year) : '—'));
+    row.append(el('div', 'row-cell status', STATUS_LABELS[game.status] || 'Not played'));
+
+    const actions = el('div', 'row-actions');
+    if (game.core) {
+      const play = el('button', '', '▶');
+      play.type = 'button';
+      play.title = 'Play';
+      play.setAttribute('aria-label', `Play ${game.title}`);
+      play.addEventListener('click', (event) => {
+        event.stopPropagation();
+        playGame(game);
+      });
+      actions.append(play);
+    }
+    const favorite = el('button', `row-fav${game.favorite ? ' on' : ''}`, '★');
+    favorite.type = 'button';
+    favorite.title = game.favorite ? 'Remove from favorites' : 'Add to favorites';
+    favorite.setAttribute('aria-label', favorite.title);
+    favorite.addEventListener('click', (event) => {
+      event.stopPropagation();
+      toggleFavorite(game);
+    });
+    actions.append(favorite);
+    row.append(actions);
+
+    row.addEventListener('click', () => {
+      if (state.selectMode) toggleSelection(game.id);
+      else openDetail(game.id);
+    });
+    row.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        if (state.selectMode) toggleSelection(game.id);
+        else openDetail(game.id);
+      }
+    });
+    list.append(row);
   }
-
-  const more = $('#load-more');
-  more.classList.toggle('hidden', state.games.length >= state.total || !state.games.length);
-  more.textContent = `Load more (${Math.max(0, state.total - state.games.length).toLocaleString(UI_LOCALE)} left)`;
+  renderEmptyState();
+  renderLoadMore();
 }
 
 function updateCardFavorite(game) {
-  const card = $(`.card[data-id="${game.id}"]`);
+  const card = $(`[data-id="${game.id}"]`);
   if (!card) return;
-  const button = $('.fav-btn', card);
-  if (button) {
+  for (const button of $$('.fav-btn, .row-fav', card)) {
     button.classList.toggle('on', Boolean(game.favorite));
     button.title = game.favorite ? 'Remove from favorites' : 'Add to favorites';
   }
@@ -1068,12 +1188,13 @@ function setSelectMode(on) {
 function toggleSelection(id) {
   if (state.selected.has(id)) state.selected.delete(id);
   else state.selected.add(id);
-  const card = $(`.card[data-id="${id}"]`);
+  const card = $(`[data-id="${id}"]`);
   if (card) {
     const on = state.selected.has(id);
     card.classList.toggle('selected', on);
     card.setAttribute('aria-pressed', on ? 'true' : 'false');
-    card.setAttribute('aria-label', `${card.querySelector('.card-title')?.textContent || ''}${on ? ', selected' : ''}`);
+    const title = $('.card-title, .row-title', card)?.textContent || '';
+    card.setAttribute('aria-label', `${title}${on ? ', selected' : ''}`);
     const check = $('.select-check', card);
     if (check) check.textContent = on ? '✓' : '';
   }
@@ -1494,8 +1615,13 @@ function renderDrawer(game) {
 }
 
 function updateCardStatus(game) {
-  const card = $(`.card[data-id="${game.id}"]`);
+  const card = $(`[data-id="${game.id}"]`);
   if (!card) return;
+  const rowStatus = $('.row-cell.status', card);
+  if (rowStatus) {
+    rowStatus.textContent = STATUS_LABELS[game.status] || 'Not played';
+    return;
+  }
   let dot = $('.status-dot', card);
   if (!game.status || game.status === 'unplayed') {
     if (dot) dot.remove();
@@ -2679,6 +2805,22 @@ async function rescan() {
   }
 }
 
+/* ---------- view ---------- */
+
+function syncViewButtons() {
+  $('#view-grid')?.classList.toggle('active', state.view === 'grid');
+  $('#view-list')?.classList.toggle('active', state.view === 'list');
+}
+
+function setView(view) {
+  state.view = view === 'list' ? 'list' : 'grid';
+  try {
+    localStorage.setItem('crom.view', state.view);
+  } catch (_) { /* storage can be disabled */ }
+  syncViewButtons();
+  renderGrid();
+}
+
 /* ---------- events ---------- */
 
 function bindEvents() {
@@ -2703,6 +2845,11 @@ function bindEvents() {
     renderChips();
     loadGames(true);
   });
+  $('#status-filter').addEventListener('change', (event) => {
+    setFilters({ status: event.target.value });
+  });
+  $('#view-grid').addEventListener('click', () => setView('grid'));
+  $('#view-list').addEventListener('click', () => setView('list'));
   $('#load-more').addEventListener('click', () => loadGames(false));
   $('#upload-btn').addEventListener('click', openUpload);
   $('#scan-btn').addEventListener('click', rescan);
@@ -2747,5 +2894,6 @@ function bindEvents() {
 
 /* ---------- start ---------- */
 
+syncViewButtons();
 bindEvents();
 loadAll();

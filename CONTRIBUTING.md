@@ -5,8 +5,7 @@ and one end-to-end test script. Keeping it that way is part of the design.
 
 ## Before you start
 
-- Read the [architecture](docs/architecture.md) page and the relevant part of
-  the [guide](docs/guide.md).
+- Read the [README](README.md) first.
 - For anything larger than a fix, open an issue first so the shape of the
   change can be agreed before you write it.
 - Never commit ROMs, BIOS files, saves, databases, EmulatorJS downloads or
@@ -14,7 +13,8 @@ and one end-to-end test script. Keeping it that way is part of the design.
 
 ## Build and test
 
-Install the dependencies listed in the [README](README.md#requirements), then:
+Install the dependencies listed in the
+[README](README.md#build-from-source), then:
 
 ```sh
 make
@@ -38,8 +38,8 @@ They are gitignored and must not be added to a commit.
 
 ## C changes
 
-- Target C11 and the warnings already in the Makefile
-  (`-Wall -Wextra -Wpedantic`). Do not silence a warning; fix the cause.
+- Target C11 and the warnings in the Makefile (`-Wall -Wextra -Wpedantic`). Do
+  not silence a warning; fix the cause.
 - Do not add a dependency unless it is already required by the project. The
   build should stay a single `cc` invocation.
 - Every fallible call needs a path that reports an error and leaves state
@@ -61,8 +61,8 @@ They are gitignored and must not be added to a commit.
 - Follow the existing tokens in `web/style.css` (`--text`, `--dim`, `--panel`,
   `--accent`, …) and add light-theme rules through the semantic layer, not with
   page-specific colours.
-- Keep one interactive target per card or row. Dialogs must move focus in,
-  trap Tab and restore the trigger.
+- Keep one interactive target per card or row. Dialogs must move focus in, trap
+  Tab and restore the trigger.
 - Respect `prefers-reduced-motion` for anything that moves, and never animate
   layout properties such as height or width when a transform or opacity will
   do.
@@ -79,14 +79,6 @@ They are gitignored and must not be added to a commit.
 crom is licensed under AGPL-3.0-or-later. By contributing you agree that your
 changes are released under the same terms. New third-party code or assets must
 be license-compatible and recorded in `THIRD_PARTY_NOTICES.md`.
-
-## Releases
-
-`main` stays releasable. A release commits the version bump in
-`src/crom.h`, turns the `CHANGELOG.md` Unreleased section into a dated version
-heading, and gets an annotated `vX.Y.Z` tag. Pushing the tag runs the release
-workflow: tests, Linux and macOS archives, `SHA256SUMS`, the GitHub release and
-the multi-arch container image.
 
 ## Commit messages
 
@@ -113,13 +105,21 @@ commits.
 - A database change that needs manual action is a major version; new endpoints
   or options are a minor version.
 
+## Releases
+
+`main` stays releasable. A release is a commit that bumps `CROM_VERSION`, turns
+the `CHANGELOG.md` Unreleased section into a dated version heading, and gets an
+annotated `vX.Y.Z` tag. Pushing the tag runs the release workflow: tests, Linux
+amd64 and arm64 archives, `SHA256SUMS`, the GitHub release and the multi-arch
+container image. `make dist` builds the same archive locally.
+
 ## Pull request checklist
 
 - [ ] `make test` passes.
 - [ ] New behaviour is covered by a smoke test, or the reason it cannot be is
       explained.
 - [ ] `CHANGELOG.md` has an entry for anything users will notice.
-- [ ] README/docs are updated for new options, environment variables, routes or
+- [ ] The README is updated for new options, environment variables, routes or
       storage paths.
 - [ ] The change works in a browser in light and dark themes, with keyboard
       navigation and `prefers-reduced-motion`.
@@ -128,9 +128,10 @@ commits.
 
 ## Reporting bugs
 
-Include the crom version (`crom --version`), the platform, the relevant
-options or environment variables, and the exact steps to reproduce. A minimal
-library layout and the server's stderr output are the most useful attachments.
-Do not include passwords, BIOS files or save data. Security issues can be
-reported as a normal issue with a minimal reproduction; avoid publishing a
-working exploit before a fix is available.
+Include the crom version (`crom --version`), the platform, the relevant options
+or environment variables, and the exact steps to reproduce. A minimal library
+layout and the server's stderr output are the most useful attachments. Do not
+include passwords, BIOS files or save data.
+
+For a vulnerability, use the private reporting link in
+[SECURITY.md](SECURITY.md) instead of a public issue.

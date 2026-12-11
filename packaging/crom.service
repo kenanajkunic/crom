@@ -12,8 +12,8 @@ Group=crom
 # --library. It keeps its database and saves in /var/lib/crom and writes into
 # a library only when you edit metadata, upload files or organize loose games.
 ExecStart=/usr/local/bin/crom --host 127.0.0.1 --port 8098
-Environment=XDG_STATE_HOME=/var/lib/crom
-Environment=XDG_CONFIG_HOME=/etc/crom
+Environment=XDG_STATE_HOME=/var/lib
+Environment=XDG_CONFIG_HOME=/etc
 StateDirectory=crom
 Restart=on-failure
 RestartSec=5

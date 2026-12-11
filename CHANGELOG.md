@@ -6,6 +6,16 @@ All notable changes to crom are recorded here. The format follows
 or options, a major release may change the database schema in a way that needs
 a manual step.
 
+## [Unreleased]
+
+### Fixed
+
+- The systemd unit now points `XDG_STATE_HOME` at `/var/lib` and
+  `XDG_CONFIG_HOME` at `/etc`, so crom uses `/var/lib/crom` and `/etc/crom` as
+  documented. If you ran the old unit, stop the service and move the contents
+  of `/var/lib/crom/crom` up one level (and `/etc/crom/crom` likewise) before
+  starting the new version.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added

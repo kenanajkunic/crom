@@ -50,9 +50,8 @@ dist: build/crom
 	install -m 0755 build/crom "build/dist/$(DIST_NAME)/crom"
 	cp -R web "build/dist/$(DIST_NAME)/web"
 	cp README.md CHANGELOG.md CONTRIBUTING.md LICENSE THIRD_PARTY_NOTICES.md \
-		"build/dist/$(DIST_NAME)/"
-	mkdir -p "build/dist/$(DIST_NAME)/docs" "build/dist/$(DIST_NAME)/packaging"
-	cp docs/*.md "build/dist/$(DIST_NAME)/docs/"
+		logo.svg "build/dist/$(DIST_NAME)/"
+	mkdir -p "build/dist/$(DIST_NAME)/packaging"
 	cp packaging/* "build/dist/$(DIST_NAME)/packaging/"
 	find "build/dist/$(DIST_NAME)" -name .DS_Store -delete
 	tar -C build/dist -czf "build/$(DIST_NAME).tar.gz" "$(DIST_NAME)"

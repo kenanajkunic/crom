@@ -14,7 +14,6 @@ const state = {
   total: 0,
   limit: 120,
   filters: { platform: '', q: '', favorite: false, status: '', sort: 'title', library: 0 },
-  detail: null,
   artStamp: 0,
   selectMode: false,
   selected: new Set(),
@@ -451,7 +450,7 @@ function lookupTitleCandidates(title) {
 }
 
 /* Keep auto-filled prose short enough to travel in a query string and to
-   read well in the detail drawer. Cut at a sentence boundary when possible. */
+   read well in the overview. Cut at a sentence boundary when possible. */
 function trimExtract(text, limit = 1500) {
   if (!text || text.length <= limit) return text || '';
   const cut = text.slice(0, limit);
@@ -918,8 +917,6 @@ async function loadAll() {
     renderStats();
     if (state.page === 'home') {
       await renderHome();
-      if (returning && returning.detail)
-        openDetail(returning.detail);
     } else if (state.page === 'search') {
       const input = $('#search-input');
       if (input) input.value = state.filters.q || '';
@@ -934,20 +931,12 @@ async function loadAll() {
         showSearchChrome();
         renderHead();
       }
-      if (returning) {
-        if (returning.scroll)
-          requestAnimationFrame(() => window.scrollTo(0, returning.scroll));
-        if (returning.detail)
-          openDetail(returning.detail);
-      }
+      if (returning && returning.scroll)
+        requestAnimationFrame(() => window.scrollTo(0, returning.scroll));
     } else {
       await loadGames(true);
-      if (returning) {
-        if (returning.scroll)
-          requestAnimationFrame(() => window.scrollTo(0, returning.scroll));
-        if (returning.detail)
-          openDetail(returning.detail);
-      }
+      if (returning && returning.scroll)
+        requestAnimationFrame(() => window.scrollTo(0, returning.scroll));
     }
   } catch (error) {
     toast(error.message, 'error');
@@ -1706,7 +1695,6 @@ async function renderHome() {
 }
 
 function setPage(page) {
-  closeDetail();
   if (page === 'home') {
     state.filters.q = '';
     const input = $('#search-input');
@@ -1981,368 +1969,6 @@ function renderBulkBar() {
   bar.append(selectLoaded, clear, favorite, unfavorite, status, details, done);
 }
 
-/* ---------- detail drawer ---------- */
-
-/* Locking body was enough when the page scrollbar lived on the viewport; with
-   the root scroller it is not, and hiding it would pull the layout sideways.
-   Freeze the root instead and pad by the gutter that disappears, so nothing
-   moves when a drawer or modal opens. */
-function lockPageScroll(lock) {
-  const root = document.documentElement;
-  if (lock) {
-    const gutter = window.innerWidth - root.clientWidth;
-    root.style.overflow = 'hidden';
-    root.style.paddingRight = gutter > 0 ? `${gutter}px` : '';
-  } else {
-    root.style.overflow = '';
-    root.style.paddingRight = '';
-  }
-}
-
-function closeDetail() {
-  $('#drawer').classList.add('hidden');
-  $('#drawer').setAttribute('aria-hidden', 'true');
-  $('#overlay').classList.add('hidden');
-  lockPageScroll(false);
-  state.detail = null;
-}
-
-async function openDetail(id) {
-  try {
-    const game = await api(`/api/games/${id}`);
-    state.detail = game;
-    renderDrawer(game);
-    $('#overlay').classList.remove('hidden');
-    const drawer = $('#drawer');
-    drawer.classList.remove('hidden');
-    drawer.setAttribute('aria-hidden', 'false');
-    lockPageScroll(true);
-  } catch (error) {
-    toast(error.message, 'error');
-  }
-}
-
-async function reloadDetail() {
-  if (!state.detail) return;
-  const id = state.detail.id;
-  const body = $('.drawer-body');
-  const scroll = body ? body.scrollTop : 0;
-  try {
-    const game = await api(`/api/games/${id}`);
-    state.detail = game;
-    renderDrawer(game);
-    const next = $('.drawer-body');
-    if (next) next.scrollTop = scroll;
-  } catch (error) {
-    toast(error.message, 'error');
-  }
-}
-
-function metaChip(text) {
-  return el('span', 'meta-chip', text);
-}
-
-function drawerMetaCell(label, value, wide = false) {
-  if (!value) return null;
-  const cell = el('div', `meta-cell${wide ? ' wide' : ''}`);
-  cell.append(el('small', '', label), el('span', '', value));
-  return cell;
-}
-
-function renderDrawer(game) {
-  const drawer = $('#drawer');
-  drawer.replaceChildren();
-
-  const hero = el('div', 'drawer-hero');
-  if (game.art && (game.art.fanart || game.art.screenshot)) {
-    const kind = game.art.fanart ? 'fanart' : 'screenshot';
-    hero.style.backgroundImage = `url("${artUrl(game, kind)}")`;
-    hero.style.backgroundSize = 'cover';
-    hero.style.backgroundPosition = 'center 32%';
-  } else {
-    const [g1, g2] = gradientColors(game.platform);
-    hero.style.background = `radial-gradient(130% 100% at 15% 0%, rgba(255,255,255,.13), transparent 58%), linear-gradient(145deg, ${g1}, ${g2})`;
-  }
-
-  const close = el('button', 'drawer-close', '×');
-  close.type = 'button';
-  close.setAttribute('aria-label', 'Close details');
-  close.addEventListener('click', closeDetail);
-  hero.append(close);
-
-  const content = el('div', 'drawer-hero-content');
-  const cover = el('div', 'drawer-cover');
-  if (game.art && game.art.box) {
-    const image = el('img');
-    image.src = artUrl(game, 'box');
-    image.alt = '';
-    image.addEventListener('error', () => {
-      image.remove();
-      cover.classList.add('empty');
-      cover.append(placeholder(game));
-    }, { once: true });
-    cover.append(image);
-  } else {
-    cover.classList.add('empty');
-    cover.append(placeholder(game));
-  }
-  content.append(cover);
-
-  const titleWrap = el('div', 'drawer-title-wrap');
-  titleWrap.append(el('h2', '', game.title));
-  const subtitleBits = [platformName(game.platform)];
-  if (game.year) subtitleBits.push(String(game.year));
-  if (game.region) subtitleBits.push(game.region);
-  titleWrap.append(el('p', '', subtitleBits.join(' · ')));
-  content.append(titleWrap);
-  hero.append(content);
-  drawer.append(hero);
-
-  const body = el('div', 'drawer-body');
-
-  /* actions */
-  const actions = el('div', 'detail-actions');
-  const play = el('button', 'btn primary');
-  play.type = 'button';
-  play.append(el('span', '', '▶'), document.createTextNode(game.core ? 'Play' : 'Play unavailable'));
-  play.disabled = !game.core;
-  if (!game.core) play.title = 'No emulator core is mapped for this platform yet';
-  play.addEventListener('click', () => playGame(game));
-  actions.append(play);
-
-  const download = el('a', 'btn');
-  download.href = `/api/games/${game.id}/rom`;
-  download.append(el('span', '', '↓'), document.createTextNode('Download'));
-  actions.append(download);
-
-  const favorite = el('button', `btn${game.favorite ? ' primary' : ''}`);
-  favorite.type = 'button';
-  favorite.append(el('span', '', '★'), document.createTextNode(game.favorite ? 'Favorited' : 'Favorite'));
-  favorite.addEventListener('click', async () => {
-    await toggleFavorite(game);
-    favorite.classList.toggle('primary', Boolean(game.favorite));
-    favorite.lastChild.textContent = game.favorite ? 'Favorited' : 'Favorite';
-  });
-  actions.append(favorite);
-
-  const edit = el('button', 'btn');
-  edit.type = 'button';
-  edit.append(el('span', '', '✎'), document.createTextNode('Edit metadata'));
-  edit.addEventListener('click', () => openMetadataEditor(game));
-  actions.append(edit);
-  body.append(actions);
-
-  /* chips */
-  const chips = el('div', 'meta-chips');
-  const chipValues = [];
-  if (game.genre) chipValues.push(game.genre);
-  if (game.players) chipValues.push(`${game.players} players`);
-  if (game.revision) chipValues.push(game.revision);
-  if (game.disc) chipValues.push(`Disc ${game.disc}`);
-  if (game.size) chipValues.push(formatSize(game.size));
-  if (game.rating !== null && game.rating !== undefined) chipValues.push(`${Number(game.rating).toFixed(1)} / 10`);
-  if (game.favorite) chipValues.push('Favorite');
-  for (const value of chipValues) chips.append(metaChip(value));
-  body.append(chips);
-
-  if (game.description) {
-    body.append(el('p', 'detail-desc', game.description));
-  }
-
-  /* status + rating */
-  const statusTitle = el('div', 'section-title');
-  statusTitle.append(document.createTextNode('Play status'));
-  body.append(statusTitle);
-  const statusSelect = el('select');
-  statusSelect.style.cssText = 'height:38px;padding:0 11px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--text);font-size:12.5px;min-width:180px;';
-  for (const [value, label] of Object.entries(STATUS_LABELS)) {
-    const option = el('option', '', label);
-    option.value = value;
-    if ((game.status || 'unplayed') === value) option.selected = true;
-    statusSelect.append(option);
-  }
-  statusSelect.addEventListener('change', async () => {
-    try {
-      await updateUser(game.id, { status: statusSelect.value });
-      game.status = statusSelect.value;
-      const row = state.games.find((item) => item.id === game.id);
-      if (row) row.status = game.status;
-      updateCardStatus(game);
-      toast('Play status updated', 'success');
-      refreshCounts();
-    } catch (error) { toast(error.message, 'error'); }
-  });
-  body.append(statusSelect);
-
-  const ratingTitle = el('div', 'section-title');
-  ratingTitle.append(document.createTextNode('Your rating'));
-  const ratingNote = el('span', '', game.userRating ? `${game.userRating} / 5` : 'Not rated');
-  ratingTitle.append(ratingNote);
-  body.append(ratingTitle);
-  const stars = el('div', 'stars');
-  for (let value = 1; value <= 5; value++) {
-    const star = el('button', `star${game.userRating >= value ? ' on' : ''}`, '★');
-    star.type = 'button';
-    star.title = `${value} star${value === 1 ? '' : 's'}`;
-    star.addEventListener('click', async () => {
-      const next = game.userRating === value ? 0 : value;
-      try {
-        await updateUser(game.id, { rating: next });
-        game.userRating = next || null;
-        $$('.star', stars).forEach((node, index) => {
-          node.classList.toggle('on', index < (game.userRating || 0));
-        });
-        ratingNote.textContent = game.userRating ? `${game.userRating} / 5` : 'Not rated';
-        const row = state.games.find((item) => item.id === game.id);
-        if (row) row.userRating = game.userRating;
-        refreshCounts();
-      } catch (error) { toast(error.message, 'error'); }
-    });
-    stars.append(star);
-  }
-  body.append(stars);
-
-  /* details */
-  const detailsTitle = el('div', 'section-title');
-  detailsTitle.append(document.createTextNode('Details'));
-  body.append(detailsTitle);
-  const grid = el('div', 'meta-grid');
-  const cells = [
-    drawerMetaCell('Developer', game.developer),
-    drawerMetaCell('Publisher', game.publisher),
-    drawerMetaCell('Genre', game.genre),
-    drawerMetaCell('Players', game.players),
-    drawerMetaCell('Released', game.releaseDate || (game.year ? String(game.year) : null)),
-    drawerMetaCell('Platform', platformName(game.platform)),
-    drawerMetaCell('Region', game.region),
-    drawerMetaCell('File size', formatSize(game.size)),
-    drawerMetaCell('Last played', game.lastPlayed ? formatDate(game.lastPlayed) : null),
-    drawerMetaCell('Time played', formatDuration(game.playSeconds) || null),
-    drawerMetaCell('Play count', game.playCount ? String(game.playCount) : null),
-  ].filter(Boolean);
-  for (const cell of cells) grid.append(cell);
-  body.append(grid);
-
-  /* notes */
-  const notesTitle = el('div', 'section-title');
-  notesTitle.append(document.createTextNode('Notes'));
-  const notesSave = el('span', '', 'saved locally');
-  notesTitle.append(notesSave);
-  body.append(notesTitle);
-  const notesBox = el('div', 'notes-box');
-  const notes = el('textarea');
-  notes.placeholder = 'Notes, cheats, controller mappings…';
-  notes.value = game.notes || '';
-  const saveNotes = el('button', 'btn tiny ghost', 'Save notes');
-  saveNotes.type = 'button';
-  saveNotes.addEventListener('click', async () => {
-    try {
-      await updateUser(game.id, { notes: notes.value });
-      game.notes = notes.value;
-      notesSave.textContent = 'saved just now';
-      toast('Notes saved', 'success');
-    } catch (error) { toast(error.message, 'error'); }
-  });
-  notesBox.append(notes, saveNotes);
-  body.append(notesBox);
-
-  /* saves */
-  const savesTitle = el('div', 'section-title');
-  savesTitle.append(document.createTextNode('Saves & states'));
-  savesTitle.append(el('span', '', `${(game.saves || []).length} file${(game.saves || []).length === 1 ? '' : 's'}`));
-  body.append(savesTitle);
-  const saveList = el('div', 'save-list');
-  if (!game.saves || !game.saves.length) {
-    const emptySaves = el('p', 'rating-note', 'No save files yet. Upload one below or export a state from the player.');
-    saveList.append(emptySaves);
-  } else {
-    for (const save of game.saves) {
-      const row = el('div', 'save-row');
-      const kind = el('span', `save-kind ${save.kind}`, save.kind);
-      const name = el('span', 'save-name', save.filename);
-      const size = el('span', 'save-size', formatSize(save.size));
-      const actionsBox = el('div', 'save-actions');
-      const link = el('a', '', '↓');
-      link.href = `/api/games/${game.id}/saves/${encodeURIComponent(save.kind)}/${encodeURIComponent(save.filename)}`;
-      link.title = 'Download';
-      const remove = el('button', '', '×');
-      remove.type = 'button';
-      remove.title = 'Delete save';
-      remove.addEventListener('click', async () => {
-        if (!confirm(`Delete ${save.filename}?`)) return;
-        try {
-          await api(`/api/games/${game.id}/saves/${encodeURIComponent(save.kind)}/${encodeURIComponent(save.filename)}`, { method: 'DELETE' });
-          toast('Save deleted', 'success');
-          reloadDetail();
-        } catch (error) { toast(error.message, 'error'); }
-      });
-      actionsBox.append(link, remove);
-      row.append(kind, name, size, actionsBox);
-      row.title = formatDateTime(save.updatedAt);
-      saveList.append(row);
-    }
-  }
-  body.append(saveList);
-
-  const saveForm = el('div', 'save-form');
-  const saveKind = el('select');
-  const saveOption = el('option', '', 'Save RAM');
-  saveOption.value = 'save';
-  const stateOption = el('option', '', 'Save state');
-  stateOption.value = 'state';
-  saveKind.append(saveOption, stateOption);
-  const saveInput = el('input');
-  saveInput.type = 'file';
-  saveInput.style.display = 'none';
-  const saveButton = el('button', 'btn tiny', 'Upload save');
-  saveButton.type = 'button';
-  saveButton.addEventListener('click', () => saveInput.click());
-  saveInput.addEventListener('change', async () => {
-    const file = saveInput.files && saveInput.files[0];
-    if (!file) return;
-    saveButton.disabled = true;
-    try {
-      await api(`/api/games/${game.id}/saves?kind=${saveKind.value}&filename=${encodeURIComponent(file.name)}`, {
-        method: 'POST', body: file,
-      });
-      toast('Save uploaded', 'success');
-      reloadDetail();
-    } catch (error) { toast(error.message, 'error'); }
-    finally { saveButton.disabled = false; saveInput.value = ''; }
-  });
-  saveForm.append(saveKind, saveButton, saveInput);
-  body.append(saveForm);
-
-  const fileTitle = el('div', 'section-title');
-  fileTitle.append(document.createTextNode('File'));
-  body.append(fileTitle);
-  body.append(el('div', 'file-path', game.path));
-
-  drawer.append(body);
-}
-
-function updateCardStatus(game) {
-  for (const card of $$(`[data-id="${game.id}"]`)) {
-    const rowStatus = $('.row-cell.status', card);
-    if (rowStatus) {
-      rowStatus.textContent = STATUS_LABELS[game.status] || 'Not played';
-      continue;
-    }
-    let dot = $('.status-dot', card);
-    if (!game.status || game.status === 'unplayed') {
-      if (dot) dot.remove();
-      continue;
-    }
-    if (!dot) {
-      dot = el('span', `status-dot ${game.status}`);
-      const art = $('.art', card);
-      if (art) art.append(dot);
-    } else {
-      dot.className = `status-dot ${game.status}`;
-    }
-  }
-}
-
 async function updateUser(id, values) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(values)) params.set(key, value);
@@ -2357,11 +1983,6 @@ async function toggleFavorite(game) {
     const row = state.games.find((item) => item.id === game.id);
     if (row) row.favorite = next;
     updateCardFavorite(game);
-    const drawerFavorite = $('.detail-actions .btn:last-child');
-    if (drawerFavorite && state.detail && state.detail.id === game.id) {
-      drawerFavorite.classList.toggle('primary', next);
-      if (drawerFavorite.lastChild) drawerFavorite.lastChild.textContent = next ? 'Favorited' : 'Favorite';
-    }
     refreshCounts();
     if (state.page === 'home') renderHome();
     else if (state.filters.favorite) loadGames(true);
@@ -2379,7 +2000,6 @@ function rememberLibrary() {
       page: state.page,
       filters: state.filters,
       scroll: window.scrollY,
-      detail: null,
     }));
   } catch (_) { /* storage can be disabled */ }
 }
@@ -3043,7 +2663,6 @@ function openMetadataEditor(game) {
       toast(pendingArt || pendingScreenshot
         ? 'Metadata and artwork saved'
         : 'Metadata saved', 'success');
-      await reloadDetail();
       await loadGames(true);
       await refreshCounts();
     } catch (error) {
@@ -3827,7 +3446,6 @@ function bindEvents() {
   $('#scan-btn').addEventListener('click', rescan);
   $('#select-btn').addEventListener('click', () => setSelectMode(!state.selectMode));
   $('#manage-btn').addEventListener('click', openManage);
-  $('#overlay').addEventListener('click', closeDetail);
   $('#empty-action').addEventListener('click', () => {
     if (!state.libraries.length) return openManage();
     if (state.page === 'search') {
@@ -3860,7 +3478,6 @@ function bindEvents() {
     const tag = (event.target && event.target.tagName) || '';
     const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
     if (event.key === 'Escape') {
-      closeDetail();
       closeModal();
       if (state.selectMode) setSelectMode(false);
     }

@@ -228,6 +228,65 @@ static int apply_migrations(crom_db *database, int version, char *error,
     return 0;
 }
 
+/* A quick sanity check that catches a corrupt file before it shows up as
+   strange runtime errors. quick_check skips index verification, so it stays
+   fast even on a large catalogue. */
+static int database_is_sound(crom_db *database)
+{
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db, "PRAGMA quick_check", -1, &statement,
+                           NULL) != SQLITE_OK)
+        return 0;
+    int sound = 0;
+    if (sqlite3_step(statement) == SQLITE_ROW) {
+        const unsigned char *result = sqlite3_column_text(statement, 0);
+        sound = result && strcmp((const char *)result, "ok") == 0;
+    }
+    sqlite3_finalize(statement);
+    return sound;
+}
+
+/* Copy the database before an upgrade touches it. VACUUM INTO writes a
+   consistent snapshot, including anything still in the WAL. */
+static int backup_before_upgrade(crom_db *database, int version, char *out,
+                                 size_t capacity, char *error,
+                                 size_t error_size)
+{
+    char path[CROM_PATH_MAX + 32];
+    int written = snprintf(path, sizeof(path), "%s.pre-v%d.bak",
+                           database->db_path, version);
+    if (written < 0 || (size_t)written >= sizeof(path)) {
+        set_error(error, error_size, "backup path too long");
+        return -1;
+    }
+    unlink(path);
+    strbuf sql;
+    sb_init(&sql);
+    sb_puts(&sql, "VACUUM INTO '");
+    for (const char *p = path; *p; ++p) {
+        if (*p == '\'')
+            sb_putc(&sql, '\'');
+        sb_putc(&sql, *p);
+    }
+    sb_puts(&sql, "'");
+    char *message = NULL;
+    int result = sqlite3_exec(database->db, sb_cstr(&sql), NULL, NULL,
+                              &message);
+    sb_free(&sql);
+    if (result != SQLITE_OK) {
+        if (error && error_size)
+            snprintf(error, error_size, "cannot back up database: %s",
+                     message ? message : sqlite3_errmsg(database->db));
+        sqlite3_free(message);
+        return -1;
+    }
+    sqlite3_free(message);
+    if (out && capacity) {
+        snprintf(out, capacity, "%s", path);
+    }
+    return 0;
+}
+
 int db_open(crom_db *database, char *error, size_t error_size)
 {
     memset(database, 0, sizeof(*database));
@@ -257,6 +316,14 @@ int db_open(crom_db *database, char *error, size_t error_size)
         return -1;
     }
     sqlite3_busy_timeout(database->db, 10000);
+    if (!database_is_sound(database)) {
+        if (error && error_size)
+            snprintf(error, error_size,
+                     "database failed its integrity check (%s); restore a "
+                     "backup or move it aside", database->db_path);
+        db_close(database);
+        return -1;
+    }
     int version = db_schema_version(database);
     if (version < 0) {
         if (error && error_size)
@@ -272,6 +339,15 @@ int db_open(crom_db *database, char *error, size_t error_size)
                      "build understands %d)", version, CROM_SCHEMA_VERSION);
         db_close(database);
         return -1;
+    }
+    if (version >= 1 && version < CROM_SCHEMA_VERSION) {
+        char backup[CROM_PATH_MAX + 32] = {0};
+        if (backup_before_upgrade(database, version, backup, sizeof(backup),
+                                  error, error_size) != 0) {
+            db_close(database);
+            return -1;
+        }
+        fprintf(stderr, "crom: backed up database to %s\n", backup);
     }
     char *message = NULL;
     if (sqlite3_exec(database->db, schema, NULL, NULL, &message) != SQLITE_OK) {

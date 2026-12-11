@@ -3045,7 +3045,7 @@ async function openManage() {
       const remove = el('button', 'btn tiny danger', 'Remove');
       remove.type = 'button';
       remove.addEventListener('click', async () => {
-        if (!confirm(`Remove the library “${library.name}”? Media files will stay on disk.`)) return;
+        if (!confirm(`Remove the library “${library.name}”? Saves move to the orphaned folder; ROM files stay on disk.`)) return;
         try {
           await api(`/api/remove-library?id=${library.id}`, { method: 'POST' });
           toast('Library removed', 'success');
@@ -3130,6 +3130,13 @@ async function openManage() {
     'Delete cached multi-disc archives? They are rebuilt when needed.',
     'cache',
     () => 'Cache cleared',
+  );
+  resetButton(
+    'Clear orphaned saves',
+    'Delete saves that were set aside when their game disappeared? They are kept until you do this.',
+    'orphans',
+    () => 'Orphaned saves cleared',
+    true,
   );
   resetButton(
     'Reset database',

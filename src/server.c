@@ -2719,6 +2719,30 @@ static int save_path(long game_id, const char *kind, const char *filename,
 
 /* ---- orphan cleanup -------------------------------------------------- */
 
+/* Saves are never deleted with a scan. A game whose file disappeared has its
+   saves moved to an orphaned folder, so an accidental delete or a bad mount
+   does not destroy progress. */
+static void trash_saves_dir(long id, const char *path)
+{
+    char trash[CROM_PATH_MAX];
+    if (make_path(database.state_dir, "saves/.orphaned", trash,
+                  sizeof(trash)) != 0 ||
+        mkdir_p(trash, NULL, 0) != 0)
+        return;
+    char target[CROM_PATH_MAX];
+    int written = snprintf(target, sizeof(target), "%s/%ld", trash, id);
+    if (written < 0 || (size_t)written >= sizeof(target))
+        return;
+    if (access(target, F_OK) == 0) {
+        written = snprintf(target, sizeof(target), "%s/%ld-%ld", trash, id,
+                           (long)time(NULL));
+        if (written < 0 || (size_t)written >= sizeof(target))
+            return;
+    }
+    if (rename(path, target) != 0)
+        fprintf(stderr, "crom: cannot move saves for game %ld aside\n", id);
+}
+
 /* Remove the saves directory and cached disc archives for these games. */
 static void prune_game_files(const long *ids, size_t count)
 {
@@ -2730,7 +2754,7 @@ static void prune_game_files(const long *ids, size_t count)
             int written = snprintf(path, sizeof(path), "%s/%ld", directory,
                                    ids[i]);
             if (written > 0 && (size_t)written < sizeof(path))
-                rm_rf(path);
+                trash_saves_dir(ids[i], path);
         }
     }
     if (make_path(database.state_dir, "cache/romsets", directory,
@@ -2784,10 +2808,11 @@ static void prune_orphans(void)
             char path[CROM_PATH_MAX];
             int written = snprintf(path, sizeof(path), "%s/%s", directory,
                                    entry->d_name);
-            if (written > 0 && (size_t)written < sizeof(path) &&
-                rm_rf(path) == 0)
-                fprintf(stderr, "crom: removed saves for missing game %ld\n",
-                        id);
+            if (written > 0 && (size_t)written < sizeof(path)) {
+                trash_saves_dir(id, path);
+                fprintf(stderr,
+                        "crom: moved saves for missing game %ld aside\n", id);
+            }
         }
         closedir(saves);
     }
@@ -3479,6 +3504,14 @@ static enum MHD_Result api_reset(struct MHD_Connection *connection)
                       sizeof(directory)) != 0)
             return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                               "cannot locate the cache");
+        rm_rf(directory);
+        return send_ok(connection);
+    }
+    if (strcmp(target, "orphans") == 0) {
+        if (make_path(database.state_dir, "saves/.orphaned", directory,
+                      sizeof(directory)) != 0)
+            return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                              "cannot locate the orphaned saves");
         rm_rf(directory);
         return send_ok(connection);
     }

@@ -341,6 +341,29 @@ State files follow their games: removing a library deletes the saves and
 cached disc archives of its games, and after a scan any save directory or
 cached set whose game no longer exists is swept away.
 
+## Backups
+
+Everything crom knows lives in the state directory
+(`$XDG_STATE_HOME/crom`, by default `~/.local/state/crom`):
+
+- `crom.db` — the catalogue and user data (favorites, notes, play time)
+- `saves/` — save files and save states
+- `cache/` — multi-disc archives, rebuilt from the source files
+
+Back up that directory, either with the server stopped or with a consistent
+copy such as `sqlite3 crom.db ".backup /backup/crom.db"`. The ROM library and
+its artwork are separate and crom never modifies them.
+
+Before a schema upgrade crom writes `crom.db.pre-vN.bak` next to the database
+(using `VACUUM INTO`, so anything still in the WAL is included). If an upgrade
+goes wrong, stop the server, replace `crom.db` with that file and start the
+previous version. Startup runs `PRAGMA quick_check` and refuses to open a
+corrupt database rather than limping on.
+
+A scan never deletes saves. When a game's file disappears, its saves move to
+`saves/.orphaned/` and stay there until you clear them from **Libraries →
+Maintenance → Clear orphaned saves**. Removing a library does the same.
+
 ## Security
 
 By default crom binds to `127.0.0.1` and only allows writes (uploads, scans,

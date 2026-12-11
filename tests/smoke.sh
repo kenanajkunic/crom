@@ -1020,6 +1020,37 @@ fi
 check_status "unknown reset target rejected" 400 \
     "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$BASE/api/reset?target=nope")"
 
+printf '==> orphaned saves\n'
+mkdir -p "$TMP/orph/roms/gb"
+printf 'ORPHAN' > "$TMP/orph/roms/gb/Orphan.gb"
+curl -fsS -X POST \
+    "$BASE/api/libraries?name=Orph&path=$TMP/orph/roms" >/dev/null
+orph_lib=$(curl -fsS "$BASE/api/libraries" |
+    sed -n 's/.*"id":\([0-9][0-9]*\),"name":"Orph".*/\1/p' | head -n 1)
+orph_id=$(curl -fsS "$BASE/api/games?q=Orphan" |
+    sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' | head -n 1)
+printf 'SAVE' | curl -fsS -X POST --data-binary @- \
+    "$BASE/api/games/$orph_id/saves?kind=save&filename=x.srm" >/dev/null
+rm "$TMP/orph/roms/gb/Orphan.gb"
+curl -fsS -X POST "$BASE/api/scan?library=$orph_lib" >/dev/null
+if [ -d "$TMP/state/crom/saves/.orphaned/$orph_id" ] &&
+   [ ! -d "$TMP/state/crom/saves/$orph_id" ]; then
+    ok "missing game moves its saves aside"
+else
+    bad "missing game moves its saves aside"
+fi
+check_status "orphaned saves cleared" 200 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+        "$BASE/api/reset?target=orphans")"
+if [ ! -d "$TMP/state/crom/saves/.orphaned" ]; then
+    ok "orphaned saves removed"
+else
+    bad "orphaned saves removed"
+fi
+if [ -n "$orph_lib" ]; then
+    curl -fsS -X DELETE "$BASE/api/libraries/$orph_lib" >/dev/null
+fi
+
 printf '==> static files\n'
 check_contains "scripts gzip when accepted" \
     "$(curl -sSI -H 'Accept-Encoding: gzip' "$BASE/app.js")" \

@@ -191,7 +191,7 @@ cases and tall PSP cases are never cropped to a common shape.
 
 ### Editing and fetching metadata
 
-The detail drawer has an **Edit metadata** action. It covers the title, console,
+Open a game and choose **Edit** in its action row. The editor covers the title, console,
 release date, region, developer, publisher, genre, players, rating and
 description, plus box art and screenshot upload. Every save is written to the ROM folder's
 `gamelist.xml` and to the database, so edits survive rescans and stay readable
@@ -331,7 +331,7 @@ to list earlier versions, download one, or restore it. Restoring also keeps the
 file it replaces, so a restore can be undone.
 
 The player tracks active play time and reports it in small batches plus on
-unload. The detail drawer shows the total and the last played date; no time is
+unload. The game page shows the total and the last played date; no time is
 counted while the tab is hidden.
 
 Platform icons live in `web/icons/platforms/` and are covered by

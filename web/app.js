@@ -962,6 +962,30 @@ async function loadAll() {
     toast(error.message, 'error');
     $('#view-sub').textContent = 'Could not connect to the crom server.';
   }
+  await openEditorFromUrl();
+}
+
+/* The game page's Edit action links back here with ?edit=<id>. Reuse the
+   library's metadata editor instead of loading a second copy on the play
+   page. The query is dropped once the editor opens so a reload is a normal
+   visit. */
+async function openEditorFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  if (!params.has('edit')) return;
+  const id = Number(params.get('edit'));
+  params.delete('edit');
+  const rest = params.toString();
+  try {
+    history.replaceState(null, '',
+      `${window.location.pathname}${rest ? `?${rest}` : ''}${window.location.hash}`);
+  } catch (_) { /* history can be unavailable in some embeds */ }
+  if (!Number.isSafeInteger(id) || id <= 0) return;
+  try {
+    const game = await api(`/api/games/${id}`);
+    openMetadataEditor(game);
+  } catch (error) {
+    toast(error.message, 'error');
+  }
 }
 
 async function refreshCounts() {

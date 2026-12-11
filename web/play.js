@@ -385,6 +385,16 @@ function renderLobby() {
   favorite.querySelector('.label').textContent =
     game.favorite ? 'Favorited' : 'Favorite';
 
+  const edit = $('#lobby-edit');
+  if (edit) {
+    edit.href = `/?edit=${game.id}`;
+    edit.classList.toggle('is-disabled', !status.config.writes);
+    edit.setAttribute('aria-disabled', status.config.writes ? 'false' : 'true');
+    edit.title = status.config.writes
+      ? 'Edit metadata and artwork'
+      : 'Writes are disabled for this client';
+  }
+
   renderLobbyCover();
   renderLobbyBios();
   renderLobbyChoice('save');
@@ -1172,6 +1182,11 @@ function bindEvents() {
   });
   $('#lobby-play').addEventListener('click', beginPlay);
   $('#lobby-favorite').addEventListener('click', toggleLobbyFavorite);
+  $('#lobby-edit').addEventListener('click', (event) => {
+    if (status.config.writes) return;
+    event.preventDefault();
+    toast('Writes are disabled for this client', 'error');
+  });
   $('#lobby-fullscreen').addEventListener('change', (event) => {
     status.fullscreenOnPlay = event.target.checked;
     try {

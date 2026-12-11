@@ -15,9 +15,9 @@ a manual step.
   platform folders, carries `gamelist.xml`/`media` along, reports conflicts and
   unidentifiable files, and keeps game ids, saves and play time. The plan is
   also available from `POST /api/scan?sort=1&dry_run=1&library=<id>`.
-- Release automation: a tag runs the smoke tests, builds archives for Linux
-  amd64/arm64 and macOS arm64, publishes `SHA256SUMS`, and pushes a multi-arch
-  container image to GitHub Container Registry.
+- Release automation: a tag runs the smoke tests, builds Linux amd64 and
+  arm64 archives, publishes `SHA256SUMS`, and pushes a multi-arch container
+  image to GitHub Container Registry.
 - Release archives and container images bundle EmulatorJS.
 - `THIRD_PARTY_NOTICES.md` records bundled components and their licenses.
 

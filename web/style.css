@@ -8,7 +8,7 @@
   --line-soft: #1b1c1e;
   --text: #ececec;
   --muted: #9a9a9a;
-  --dim: #666666;
+  --dim: #808080;
   --accent: #d97757;
   --accent-ink: #160b07;
   --cyan: #8aa4b8;
@@ -382,6 +382,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 }
 .select-check {
   position: absolute; right: 8px; bottom: 8px; z-index: 4;
+  pointer-events: none;
   width: 24px; height: 24px;
   display: grid; place-items: center;
   border: 1px solid rgba(255, 255, 255, 0.55);
@@ -412,6 +413,13 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   outline: none;
 }
 .card:focus-visible .art { box-shadow: 0 0 0 2px var(--accent); }
+/* The single interactive target inside a card, stretched over the whole
+   card so the cover and title are both clickable. */
+.card-hit {
+  position: absolute; inset: 0; z-index: 1;
+  border-radius: 4px; outline: none;
+}
+.card-hit:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 
 .art {
   position: relative;
@@ -467,7 +475,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   font-family: var(--mono);
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: rgba(234, 229, 220, 0.45);
+  color: rgba(234, 229, 220, 0.62);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -498,6 +506,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 
 .card-play {
   position: absolute; left: 0; right: 0; bottom: 0; z-index: 3;
+  pointer-events: none;
   height: 32px;
   display: flex; align-items: center; justify-content: center; gap: 6px;
   border: 0; border-top: 1px solid rgba(255, 255, 255, 0.08);
@@ -512,6 +521,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 
 .status-dot {
   position: absolute; left: 8px; top: 8px; z-index: 2;
+  pointer-events: none;
   width: 6px; height: 6px; border-radius: 50%;
   background: var(--dim);
   box-shadow: 0 0 0 2px rgba(10, 11, 13, 0.6);
@@ -539,7 +549,13 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   display: grid;
   grid-template-columns: 20px 56px minmax(0, 1fr) 130px 54px 96px 62px;
   gap: 9px; align-items: center;
+  position: relative;
 }
+.row-hit {
+  position: absolute; inset: 0; z-index: 1;
+  border-radius: 3px; outline: none;
+}
+.row-hit:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 .game-list-head {
   padding: 7px 4px;
   border-bottom: 1px solid var(--line);
@@ -585,7 +601,10 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .row-cell.platform svg { width: 13px; height: 13px; flex: 0 0 13px; color: var(--dim); }
 .row-cell.platform .platform-art { width: 15px; height: 15px; object-fit: contain; flex: 0 0 15px; }
 .row-cell.status { text-transform: uppercase; letter-spacing: 0.05em; font-size: 8.5px; }
-.row-actions { display: flex; justify-content: flex-end; gap: 4px; opacity: 0; }
+.row-actions {
+  display: flex; justify-content: flex-end; gap: 4px; opacity: 0;
+  position: relative; z-index: 3;
+}
 .game-row:hover .row-actions, .game-row:focus-within .row-actions { opacity: 1; }
 .row-actions button {
   width: 24px; height: 24px; display: grid; place-items: center;
@@ -1421,7 +1440,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 }
 .view-sub {
   margin-top: 6px;
-  color: rgba(236, 236, 236, 0.48);
+  color: rgba(236, 236, 236, 0.56);
   font-size: 13.5px;
   font-variant-numeric: tabular-nums;
 }
@@ -1498,7 +1517,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   width: 30px;
   height: 26px;
   border-radius: 999px;
-  color: rgba(236, 236, 236, 0.48);
+  color: rgba(236, 236, 236, 0.56);
   transition: background 110ms ease-out, color 110ms ease-out;
 }
 .view-toggle button + button { border-left: 0; }
@@ -1576,7 +1595,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   border-radius: 6px;
   border-color: rgba(255, 255, 255, 0.1);
   background: rgba(255, 255, 255, 0.05);
-  color: rgba(236, 236, 236, 0.45);
+  color: rgba(236, 236, 236, 0.56);
   padding: 2px 6px;
   font-size: 11px;
 }
@@ -1584,7 +1603,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   margin-top: 12px;
   font-family: var(--sans);
   font-size: 13px;
-  color: rgba(236, 236, 236, 0.45);
+  color: rgba(236, 236, 236, 0.56);
 }
 
 .tile-page { padding: 14px 0 12px; }
@@ -1625,11 +1644,11 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   font-family: var(--sans);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  color: rgba(236, 236, 236, 0.48);
+  color: rgba(236, 236, 236, 0.56);
 }
 .tile-chevron {
   flex: 0 0 auto;
-  color: rgba(236, 236, 236, 0.28);
+  color: rgba(236, 236, 236, 0.45);
   font-size: 18px;
   line-height: 1;
   transition: transform 110ms ease-out, color 110ms ease-out;
@@ -1646,7 +1665,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   font-weight: 500;
   letter-spacing: 0.01em;
   text-transform: none;
-  color: rgba(236, 236, 236, 0.42);
+  color: rgba(236, 236, 236, 0.56);
 }
 .game-row {
   border-bottom-color: rgba(255, 255, 255, 0.05);
@@ -1676,7 +1695,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   font-size: 11.5px;
   letter-spacing: 0;
   text-transform: none;
-  color: rgba(236, 236, 236, 0.34);
+  color: rgba(236, 236, 236, 0.56);
 }
 
 @media (max-width: 780px) {

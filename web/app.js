@@ -855,6 +855,7 @@ function formatDateTime(seconds) {
 
 function toast(message, type = '') {
   const node = el('div', `toast ${type}`.trim(), message);
+  node.setAttribute('role', type === 'error' ? 'alert' : 'status');
   $('#toasts').append(node);
   setTimeout(() => {
     node.style.transition = 'opacity .25s, transform .25s';
@@ -1361,40 +1362,40 @@ function titleContent(text) {
   return fragment;
 }
 
+/* One interactive target per card: a real link to the overview, or a
+   checkbox-style button while selecting. The favourite star sits above it,
+   so the card never nests one button inside another. */
+function cardHit(game, className, label) {
+  if (state.selectMode) {
+    const button = el('button', className);
+    button.type = 'button';
+    button.setAttribute('role', 'checkbox');
+    button.setAttribute('aria-checked', String(state.selected.has(game.id)));
+    button.setAttribute('aria-label', label);
+    button.addEventListener('click', () => toggleSelection(game.id));
+    return button;
+  }
+  const link = el('a', className);
+  link.href = `/game/${game.id}`;
+  link.setAttribute('aria-label', label);
+  link.addEventListener('click', () => rememberLibrary());
+  return link;
+}
+
 function gameCard(game) {
   const selected = state.selected.has(game.id);
   const card = el('article', `card${state.selectMode ? ' selectable' : ''}${selected ? ' selected' : ''}`);
-  card.tabIndex = 0;
   card.dataset.id = String(game.id);
-  card.setAttribute('role', 'button');
-  card.setAttribute('aria-label', game.title);
+  card.append(cardHit(game, 'card-hit', game.title));
   card.append(artElement(game));
-  if (state.selectMode) {
+  if (state.selectMode)
     card.append(el('span', 'select-check', selected ? '✓' : ''));
-    card.setAttribute('aria-pressed', selected ? 'true' : 'false');
-    card.setAttribute('aria-label', `${game.title}${selected ? ', selected' : ''}`);
-  }
 
   const body = el('div', 'card-body');
-  const heading = el('h3', 'card-title');
-  heading.append(titleContent(game.title));
-  body.append(heading);
+  const title = el('div', 'card-title');
+  title.append(titleContent(game.title));
+  body.append(title);
   card.append(body);
-
-  card.addEventListener('click', () => {
-    if (state.selectMode) {
-      toggleSelection(game.id);
-      return;
-    }
-    playGame(game);
-  });
-  card.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      if (state.selectMode) toggleSelection(game.id);
-      else playGame(game);
-    }
-  });
   return card;
 }
 
@@ -1649,7 +1650,7 @@ function homeEmpty() {
   const actions = el('div', 'home-empty-actions');
   const manage = el('button', 'btn primary', 'Add a library');
   manage.type = 'button';
-  manage.addEventListener('click', () => openManage());
+  manage.addEventListener('click', () => openManage(manage));
   const upload = el('button', 'btn', 'Upload a game');
   upload.type = 'button';
   upload.addEventListener('click', () => openUpload());
@@ -1756,14 +1757,8 @@ function renderList() {
   for (const game of state.games) {
     const selected = state.selected.has(game.id);
     const row = el('div', `game-row${selected ? ' selected' : ''}`);
-    row.tabIndex = 0;
     row.dataset.id = String(game.id);
-    row.setAttribute('role', 'button');
-    row.setAttribute('aria-label', game.title);
-    if (state.selectMode) {
-      row.setAttribute('aria-pressed', selected ? 'true' : 'false');
-      row.setAttribute('aria-label', `${game.title}${selected ? ', selected' : ''}`);
-    }
+    row.append(cardHit(game, 'row-hit', game.title));
     row.append(el('span', `select-check${state.selectMode ? '' : ' invisible'}`, selected ? '✓' : ''));
 
     const cover = el('div', 'row-cover');
@@ -1826,17 +1821,6 @@ function renderList() {
     actions.append(favorite);
     row.append(actions);
 
-    row.addEventListener('click', () => {
-      if (state.selectMode) toggleSelection(game.id);
-      else playGame(game);
-    });
-    row.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        if (state.selectMode) toggleSelection(game.id);
-        else playGame(game);
-      }
-    });
     list.append(row);
   }
   renderEmptyState();
@@ -1871,9 +1855,8 @@ function toggleSelection(id) {
   if (card) {
     const on = state.selected.has(id);
     card.classList.toggle('selected', on);
-    card.setAttribute('aria-pressed', on ? 'true' : 'false');
-    const title = $('.card-title, .row-title', card)?.textContent || '';
-    card.setAttribute('aria-label', `${title}${on ? ', selected' : ''}`);
+    const hit = $('.card-hit, .row-hit', card);
+    if (hit) hit.setAttribute('aria-checked', on ? 'true' : 'false');
     const check = $('.select-check', card);
     if (check) check.textContent = on ? '✓' : '';
   }
@@ -2039,17 +2022,71 @@ function playGame(game) {
 
 /* ---------- upload modal ---------- */
 
-function openModal(node) {
+let modalReturnFocus = null;
+
+function openModal(node, trigger) {
   const wrap = el('div', 'modal-wrap');
+  wrap.setAttribute('role', 'dialog');
+  wrap.setAttribute('aria-modal', 'true');
+  const heading = node.querySelector('h2');
+  if (heading) {
+    if (!heading.id) heading.id = 'modal-title';
+    wrap.setAttribute('aria-labelledby', heading.id);
+  }
   wrap.append(node);
   wrap.addEventListener('click', (event) => {
     if (event.target === wrap) closeModal();
   });
+  /* Keep Tab inside the dialog. */
+  wrap.addEventListener('keydown', (event) => {
+    if (event.key !== 'Tab') return;
+    const focusable = Array.from(
+      wrap.querySelectorAll(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((item) => !item.disabled && item.offsetParent !== null);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+  /* Callers that open a dialog from a menu must pass the trigger: the menu
+     closes on the same click, before an async handler gets here. */
+  modalReturnFocus = trigger || document.activeElement;
   $('#modal-root').replaceChildren(wrap);
+  const preferred =
+    wrap.querySelector('input:not([type="file"]), select, textarea') ||
+    wrap.querySelector('button.primary') ||
+    wrap.querySelector('button') ||
+    wrap;
+  if (preferred === wrap) wrap.tabIndex = -1;
+  preferred.focus();
 }
 
 function closeModal() {
   $('#modal-root').replaceChildren();
+  const target = modalReturnFocus;
+  modalReturnFocus = null;
+  if (!target || !target.isConnected) return;
+  /* A closed <details> still reports a client rect here, so ask the engine
+     whether the element is actually visible before focusing it. */
+  const visible = typeof target.checkVisibility === 'function'
+    ? target.checkVisibility()
+    : target.getClientRects().length > 0;
+  if (visible) {
+    target.focus();
+    return;
+  }
+  /* The trigger was inside a menu that closed with the dialog; put focus
+     back on the menu button rather than dropping it on the body. */
+  const menu = target.closest('details');
+  menu?.querySelector('summary')?.focus();
 }
 
 function requireWrites() {
@@ -2113,6 +2150,7 @@ function openUpload() {
   head.append(headText);
   const close = el('button', 'icon-btn', '×');
   close.type = 'button';
+  close.setAttribute('aria-label', 'Close');
   close.addEventListener('click', closeModal);
   head.append(close);
   modal.append(head);
@@ -2313,6 +2351,7 @@ function openMetadataEditor(game) {
   head.append(headText);
   const close = el('button', 'icon-btn', '×');
   close.type = 'button';
+  close.setAttribute('aria-label', 'Close');
   close.addEventListener('click', discard);
   head.append(close);
   modal.append(head);
@@ -2716,6 +2755,7 @@ async function fetchMissingArtwork() {
   head.append(headText);
   const close = el('button', 'icon-btn', '×');
   close.type = 'button';
+  close.setAttribute('aria-label', 'Close');
   close.addEventListener('click', closeModal);
   head.append(close);
   modal.append(head);
@@ -2871,6 +2911,7 @@ async function openMetadataQueue(games) {
   head.append(headText);
   const close = el('button', 'icon-btn', '×');
   close.type = 'button';
+  close.setAttribute('aria-label', 'Close');
   head.append(close);
   modal.append(head);
 
@@ -3014,7 +3055,7 @@ async function openMetadataQueue(games) {
 
 /* ---------- manage libraries ---------- */
 
-async function openManage() {
+async function openManage(trigger) {
   if (!requireWrites()) return;
   let libraries = [];
   try { libraries = await api('/api/libraries'); } catch (error) { toast(error.message, 'error'); return; }
@@ -3026,6 +3067,7 @@ async function openManage() {
   head.append(headText);
   const close = el('button', 'icon-btn', '×');
   close.type = 'button';
+  close.setAttribute('aria-label', 'Close');
   close.addEventListener('click', closeModal);
   head.append(close);
   modal.append(head);
@@ -3414,7 +3456,7 @@ async function openManage() {
   foot.append(cancel);
   modal.append(foot);
 
-  openModal(modal);
+  openModal(modal, trigger);
 }
 
 /* ---------- scanning ---------- */
@@ -3566,7 +3608,7 @@ function bindEvents() {
   $('#upload-btn').addEventListener('click', openUpload);
   $('#scan-btn').addEventListener('click', rescan);
   $('#select-btn').addEventListener('click', () => setSelectMode(!state.selectMode));
-  $('#manage-btn').addEventListener('click', openManage);
+  $('#manage-btn').addEventListener('click', () => openManage($('#manage-btn')));
   $('#empty-action').addEventListener('click', () => {
     if (!state.libraries.length) return openManage();
     if (state.page === 'search') {

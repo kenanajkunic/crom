@@ -144,6 +144,9 @@ function renderHeader() {
   if (game.region) bits.push(game.region);
   if (game.genre) bits.push(game.genre);
   $('#game-sub').textContent = bits.join(' · ');
+  const description = document.querySelector('meta[name="description"]');
+  if (description)
+    description.content = `${game.title}${game.platformName ? ` for ${game.platformName}` : ''} in your crom library.`;
   $('#download-rom').href = `/api/games/${game.id}/rom`;
   const lobbyDownload = $('#lobby-download');
   if (lobbyDownload) lobbyDownload.href = `/api/games/${game.id}/rom`;

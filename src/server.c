@@ -829,7 +829,8 @@ static enum MHD_Result serve_file(struct MHD_Connection *connection,
 
 /* ---- library scanning ------------------------------------------------ */
 
-static int scan_one_library(library_t *library, long *games, char *error,
+static int scan_one_library(library_t *library, int sort, long *games,
+                            long *moved, long *skipped, char *error,
                             size_t error_size)
 {
     pthread_mutex_lock(&scan_mutex);
@@ -837,16 +838,19 @@ static int scan_one_library(library_t *library, long *games, char *error,
        write happening on the request connection. */
     crom_db view = database;
     view.db = database.scan_db;
-    int result = scan_library(&view, library->id, library->path, games,
-                              error, error_size);
+    int result = scan_library(&view, library->id, library->path, sort, games,
+                              moved, skipped, error, error_size);
     pthread_mutex_unlock(&scan_mutex);
     return result;
 }
 
-static int scan_libraries(long only_id, long *total, char *error,
-                          size_t error_size, int verbose)
+static int scan_libraries(long only_id, int sort, long *total, long *moved,
+                          long *skipped, char *error, size_t error_size,
+                          int verbose)
 {
     long sum = 0;
+    long moved_sum = 0;
+    long skipped_sum = 0;
     int failed = 0;
     char last_error[512] = {0};
     size_t count = 0;
@@ -860,9 +864,11 @@ static int scan_libraries(long only_id, long *total, char *error,
         if (only_id > 0 && snapshot[i].id != only_id)
             continue;
         long games = 0;
+        long library_moved = 0;
+        long library_skipped = 0;
         char message[512] = {0};
-        if (scan_one_library(&snapshot[i], &games, message,
-                             sizeof(message)) != 0) {
+        if (scan_one_library(&snapshot[i], sort, &games, &library_moved,
+                             &library_skipped, message, sizeof(message)) != 0) {
             failed = 1;
             snprintf(last_error, sizeof(last_error), "%s", message);
             fprintf(stderr, "crom: scan failed for %s: %s\n", snapshot[i].name,
@@ -870,12 +876,18 @@ static int scan_libraries(long only_id, long *total, char *error,
             continue;
         }
         sum += games;
+        moved_sum += library_moved;
+        skipped_sum += library_skipped;
         if (verbose)
             fprintf(stderr, "crom: %s: %ld games\n", snapshot[i].name, games);
     }
     free(snapshot);
     if (total)
         *total = sum;
+    if (moved)
+        *moved = moved_sum;
+    if (skipped)
+        *skipped = skipped_sum;
     if (failed) {
         if (error && error_size)
             snprintf(error, error_size, "%s",
@@ -1153,7 +1165,8 @@ static void *watch_libraries(void *unused)
         for (size_t i = 0; i < changed_count; ++i) {
             long total = 0;
             char error[512] = {0};
-            if (scan_libraries(changed[i], &total, error, sizeof(error), 0) != 0) {
+            if (scan_libraries(changed[i], 0, &total, NULL, NULL, error,
+                               sizeof(error), 0) != 0) {
                 fprintf(stderr, "crom: watcher scan failed: %s\n",
                         error[0] ? error : "unknown error");
             } else {
@@ -3353,7 +3366,7 @@ static int add_library(const char *name, const char *path, int persist,
         long games = 0;
         char message[512] = {0};
         if (have_library &&
-            scan_one_library(&library_entry, &games, message,
+            scan_one_library(&library_entry, 0, &games, NULL, NULL, message,
                              sizeof(message)) != 0)
             fprintf(stderr, "crom: initial scan failed: %s\n", message);
     }
@@ -3455,15 +3468,21 @@ static enum MHD_Result api_remove_library(struct MHD_Connection *connection,
 static enum MHD_Result api_scan(struct MHD_Connection *connection)
 {
     long only = query_long(connection, "library", 0);
+    int sort = query_truthy(connection, "sort");
     long total = 0;
+    long moved = 0;
+    long skipped = 0;
     char error[512] = {0};
-    int result = scan_libraries(only, &total, error, sizeof(error), 1);
+    int result = scan_libraries(only, sort, &total, &moved, &skipped, error,
+                                sizeof(error), 1);
     if (result == 0)
         prune_orphans();
     strbuf body;
     sb_init(&body);
     sb_printf(&body, "{\"ok\":%s,\"games\":%ld", result == 0 ? "true" : "false",
               total);
+    if (sort)
+        sb_printf(&body, ",\"moved\":%ld,\"skipped\":%ld", moved, skipped);
     if (result != 0) {
         sb_puts(&body, ",\"error\":");
         sb_json_string(&body, error);
@@ -3988,8 +4007,8 @@ static enum MHD_Result finish_upload(struct MHD_Connection *connection,
         char error[512] = {0};
         int scanned = 0;
         if (have_library &&
-            scan_one_library(&library_entry, &games, error, sizeof(error)) ==
-                0)
+            scan_one_library(&library_entry, 0, &games, NULL, NULL, error,
+                             sizeof(error)) == 0)
             scanned = 1;
         strbuf body;
         sb_init(&body);
@@ -4685,7 +4704,8 @@ int main(int argc, char **argv)
     if (scan_at_startup && library_count) {
         long total = 0;
         char scan_error[512] = {0};
-        if (scan_libraries(0, &total, scan_error, sizeof(scan_error), 1) != 0)
+        if (scan_libraries(0, 0, &total, NULL, NULL, scan_error,
+                           sizeof(scan_error), 1) != 0)
             fprintf(stderr, "crom: scan warning: %s\n", scan_error);
         else {
             fprintf(stderr, "crom: indexed %ld games\n", total);

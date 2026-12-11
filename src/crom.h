@@ -194,7 +194,8 @@ int db_libraries_json(crom_db *database, strbuf *out, char *error,
 /* ---- scanner --------------------------------------------------------- */
 
 int scan_library(crom_db *database, long library_id, const char *root,
-                 long *games, char *error, size_t error_size);
+                 int sort, long *games, long *moved, long *skipped,
+                 char *error, size_t error_size);
 int scan_library_signature(const char *root, unsigned long long *signature);
 int scan_skip_directory(const char *name);
 char *metadata_sort_title(const char *title);

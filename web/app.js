@@ -3018,7 +3018,7 @@ async function openManage() {
   const head = el('div', 'modal-head');
   const headText = el('div');
   headText.append(el('h2', '', 'Libraries'));
-  headText.append(el('p', '', 'Each library is a folder crom indexes. Files are never moved or modified.'));
+  headText.append(el('p', '', 'Each library is a folder crom indexes. ROM files are only moved when you sort loose files.'));
   head.append(headText);
   const close = el('button', 'icon-btn', '×');
   close.type = 'button';
@@ -3061,6 +3061,36 @@ async function openManage() {
   }
   renderLibraries(libraries);
   body.append(list);
+
+  const sortRow = el('div', 'form-row');
+  sortRow.append(el('label', '', 'Tidy up'));
+  const sortButton = el('button', 'btn tiny', 'Sort loose files');
+  sortButton.type = 'button';
+  sortButton.addEventListener('click', async () => {
+    if (!confirm('Move ROMs that sit outside a platform folder into their platform folder, then rescan?'))
+      return;
+    sortButton.disabled = true;
+    try {
+      const result = await api('/api/scan?sort=1', { method: 'POST' });
+      const moved = result.moved || 0;
+      const skipped = result.skipped || 0;
+      toast(
+        `Moved ${moved.toLocaleString(UI_LOCALE)} ${moved === 1 ? 'file' : 'files'} into platform folders` +
+          (skipped ? ` · ${skipped} skipped` : ''),
+        'success',
+      );
+      libraries = await api('/api/libraries');
+      renderLibraries(libraries);
+      await refreshCounts();
+      await loadGames(true);
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      sortButton.disabled = false;
+    }
+  });
+  sortRow.append(sortButton);
+  body.append(sortRow);
   body.append(el('div', 'divider'));
 
   const formTitle = el('div', 'section-title');

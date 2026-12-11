@@ -918,6 +918,37 @@ else
     bad "incremental library id"
 fi
 
+printf '==> sorting loose files\n'
+mkdir -p "$TMP/sort/roms/Downloads" "$TMP/sort/roms/gb"
+printf 'GBLOOSE' > "$TMP/sort/roms/Loose.gb"
+printf 'NESLOOSE' > "$TMP/sort/roms/Downloads/Loose.nes"
+printf 'DUPROOT' > "$TMP/sort/roms/Dup.gb"
+printf 'DUPPLAT' > "$TMP/sort/roms/gb/Dup.gb"
+curl -fsS -X POST \
+    "$BASE/api/libraries?name=Sort&path=$TMP/sort/roms" >/dev/null
+sort_lib=$(curl -fsS "$BASE/api/libraries" |
+    sed -n 's/.*"id":\([0-9][0-9]*\),"name":"Sort".*/\1/p' | head -n 1)
+sorted=$(curl -fsS -X POST "$BASE/api/scan?sort=1&library=$sort_lib")
+check_contains "sort reports moved files" "$sorted" '"moved":2'
+check_contains "sort reports skipped files" "$sorted" '"skipped":1'
+if [ -f "$TMP/sort/roms/gb/Loose.gb" ] &&
+   [ -f "$TMP/sort/roms/nes/Loose.nes" ]; then
+    ok "loose files moved into platform folders"
+else
+    bad "loose files moved into platform folders"
+    find "$TMP/sort/roms" -type f
+fi
+if [ -f "$TMP/sort/roms/Dup.gb" ]; then
+    ok "collision left in place"
+else
+    bad "collision left in place"
+fi
+sorted=$(curl -fsS "$BASE/api/games?q=Loose")
+check_contains "moved files stay indexed" "$sorted" '"path":"gb/Loose.gb"'
+if [ -n "$sort_lib" ]; then
+    curl -fsS -X DELETE "$BASE/api/libraries/$sort_lib" >/dev/null
+fi
+
 printf '==> static files\n'
 check_contains "scripts gzip when accepted" \
     "$(curl -sSI -H 'Accept-Encoding: gzip' "$BASE/app.js")" \

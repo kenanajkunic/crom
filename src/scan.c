@@ -98,6 +98,12 @@ typedef struct {
     size_t pending_count;
     size_t pending_capacity;
     int gamelist_loaded;
+    int sort;
+    long moved;
+    long skipped;
+    char **moved_paths;
+    size_t moved_path_count;
+    size_t moved_path_capacity;
     long games;
     int failed;
     char error[512];
@@ -268,6 +274,148 @@ static int file_unchanged(scan_context *context, const char *relative,
     return 1;
 }
 
+/* ---- sorting loose files into platform folders ----------------------- */
+
+static int is_image_extension(const char *extension);
+
+static int is_multi_file_extension(const char *extension)
+{
+    return strcmp(extension, ".cue") == 0 || strcmp(extension, ".gdi") == 0 ||
+           strcmp(extension, ".m3u") == 0;
+}
+
+static int directory_has_media(const char *absolute_file)
+{
+    char dir[CROM_PATH_MAX];
+    int written = snprintf(dir, sizeof(dir), "%s", absolute_file);
+    if (written < 0 || (size_t)written >= sizeof(dir))
+        return 0;
+    char *slash = strrchr(dir, '/');
+    if (!slash)
+        return 0;
+    *slash = '\0';
+    written = snprintf(slash, (size_t)(sizeof(dir) - (size_t)(slash - dir)),
+                       "/media");
+    if (written < 0)
+        return 0;
+    struct stat info;
+    return stat(dir, &info) == 0 && S_ISDIR(info.st_mode);
+}
+
+/* Artwork that belongs to a ROM: the same stem followed by "-something.ext",
+   or by an image extension directly. */
+static int is_art_for(const char *name, const char *stem)
+{
+    size_t stem_length = strlen(stem);
+    if (strncmp(name, stem, stem_length) != 0)
+        return 0;
+    char next = name[stem_length];
+    if (next != '-' && next != '.')
+        return 0;
+    const char *dot = strrchr(name, '.');
+    if (!dot)
+        return 0;
+    return is_image_extension(dot) || strcasecmp(dot, ".mp4") == 0 ||
+           strcasecmp(dot, ".webm") == 0;
+}
+
+static int was_moved(scan_context *context, const char *relative)
+{
+    for (size_t i = 0; i < context->moved_path_count; ++i)
+        if (strcmp(context->moved_paths[i], relative) == 0)
+            return 1;
+    return 0;
+}
+
+static void remember_moved(scan_context *context, const char *relative)
+{
+    if (context->moved_path_count == context->moved_path_capacity) {
+        size_t capacity = context->moved_path_capacity
+            ? context->moved_path_capacity * 2
+            : 16;
+        char **grown = realloc(context->moved_paths,
+                               capacity * sizeof(*grown));
+        if (!grown)
+            return;
+        context->moved_paths = grown;
+        context->moved_path_capacity = capacity;
+    }
+    char *copy = strdup(relative);
+    if (!copy)
+        return;
+    context->moved_paths[context->moved_path_count++] = copy;
+}
+
+/* Move one loose ROM (and its artwork) into its platform folder. Returns 0
+   when it moved, 1 when it stayed put. */
+static int sort_file(scan_context *context, const char *absolute,
+                     const char *name, const char *stem, const char *platform,
+                     char *new_relative, size_t relative_capacity,
+                     char *new_absolute, size_t absolute_capacity)
+{
+    char target_relative[CROM_PATH_MAX];
+    int written = snprintf(target_relative, sizeof(target_relative), "%s/%s",
+                           platform, name);
+    if (written < 0 || (size_t)written >= sizeof(target_relative))
+        return 1;
+    char target_absolute[CROM_PATH_MAX];
+    if (make_path(context->root, target_relative, target_absolute,
+                  sizeof(target_absolute)) != 0)
+        return 1;
+    if (access(target_absolute, F_OK) == 0) {
+        ++context->skipped;
+        return 1;
+    }
+    char directory[CROM_PATH_MAX];
+    snprintf(directory, sizeof(directory), "%s", target_absolute);
+    char *slash = strrchr(directory, '/');
+    if (!slash)
+        return 1;
+    *slash = '\0';
+    if (mkdir_p(directory, NULL, 0) != 0) {
+        ++context->skipped;
+        return 1;
+    }
+    if (rename(absolute, target_absolute) != 0) {
+        ++context->skipped;
+        return 1;
+    }
+
+    /* Bring the game's artwork along so the cover does not get orphaned. */
+    char source_dir[CROM_PATH_MAX];
+    snprintf(source_dir, sizeof(source_dir), "%s", absolute);
+    slash = strrchr(source_dir, '/');
+    if (slash) {
+        *slash = '\0';
+        DIR *dir = opendir(source_dir);
+        if (dir) {
+            struct dirent *entry;
+            while ((entry = readdir(dir)) != NULL) {
+                if (!is_art_for(entry->d_name, stem))
+                    continue;
+                char art_source[CROM_PATH_MAX];
+                char art_target[CROM_PATH_MAX];
+                if (snprintf(art_source, sizeof(art_source), "%s/%s",
+                             source_dir, entry->d_name) >=
+                        (int)sizeof(art_source) ||
+                    snprintf(art_target, sizeof(art_target), "%s/%s",
+                             directory, entry->d_name) >=
+                        (int)sizeof(art_target))
+                    continue;
+                if (access(art_target, F_OK) != 0)
+                    rename(art_source, art_target);
+            }
+            closedir(dir);
+        }
+    }
+
+    snprintf(new_relative, relative_capacity, "%s", target_relative);
+    snprintf(new_absolute, absolute_capacity, "%s", target_absolute);
+    remember_moved(context, target_relative);
+    ++context->moved;
+    return 0;
+}
+
 /* When a file appears at a new path, look for a game with the same content
    whose file is gone. That is a rename or move, so the old row is reused and
    its saves, favorites and notes stay attached. A duplicate whose file still
@@ -397,6 +545,12 @@ static void index_free(scan_context *context)
     context->unchanged = NULL;
     context->unchanged_count = 0;
     context->unchanged_capacity = 0;
+    for (size_t i = 0; i < context->moved_path_count; ++i)
+        free(context->moved_paths[i]);
+    free(context->moved_paths);
+    context->moved_paths = NULL;
+    context->moved_path_count = 0;
+    context->moved_path_capacity = 0;
     free(context->adopted);
     context->adopted = NULL;
     context->adopted_count = 0;
@@ -727,6 +881,14 @@ static int dir_has_name(scan_context *context, const char *absolute_dir,
 static const char *image_extensions[] = {
     ".png", ".jpg", ".jpeg", ".webp", ".PNG", ".JPG", ".JPEG", ".WEBP",
 };
+
+static int is_image_extension(const char *extension)
+{
+    for (size_t i = 0; i < sizeof(image_extensions) / sizeof(image_extensions[0]); ++i)
+        if (strcasecmp(extension, image_extensions[i]) == 0)
+            return 1;
+    return 0;
+}
 
 /* Build "<stem><suffix><extension>" without the cost of printf formatting;
    this runs a couple of hundred times per game. */
@@ -1714,6 +1876,19 @@ static void process_file(scan_context *context, const char *absolute,
     if (written < 0 || (size_t)written >= sizeof(relative))
         return;
 
+    /* A file outside any platform folder can be moved into the right one,
+       but only when asked to and only for single-file games. Sets referenced
+       by a cue/gdi/m3u, or a directory that carries media, are left alone. */
+    const char *content_path = absolute;
+    char moved_absolute[CROM_PATH_MAX];
+    if (context->sort && !platform && detected_platform &&
+        !is_multi_file_extension(extension) &&
+        !directory_has_media(absolute) &&
+        sort_file(context, absolute, name, stem, detected_platform, relative,
+                  sizeof(relative), moved_absolute,
+                  sizeof(moved_absolute)) == 0)
+        content_path = moved_absolute;
+
     game_t game;
     game_init(&game);
     game.library_id = context->library_id;
@@ -1726,7 +1901,7 @@ static void process_file(scan_context *context, const char *absolute,
         known->mtime == (long long)info->st_mtime &&
         known->size == (long long)info->st_size) {
         snprintf(content_key, sizeof(content_key), "%s", known->content_key);
-    } else if (file_content_key(absolute, (long long)info->st_size,
+    } else if (file_content_key(content_path, (long long)info->st_size,
                                 content_key) != 0) {
         content_key[0] = '\0';
     }
@@ -1951,6 +2126,9 @@ static void scan_directory(scan_context *context, const char *absolute,
         stamp && stamp->art_signature == art_signature &&
         stamp->gamelist_mtime == gamelist_mtime &&
         stamp->gamelist_size == gamelist_size;
+    /* Loose files are re-examined even when nothing changed, so a sort pass
+       can move them. */
+    int allow_skip = dir_unchanged && (!context->sort || platform != NULL);
     sidecar_list sidecars = {0};
     build_sidecar_list(absolute, entries, count, &sidecars);
     int i = 0;
@@ -1986,8 +2164,12 @@ static void scan_directory(scan_context *context, const char *absolute,
                     free(entries[i]);
                     continue;
                 }
+                if (context->sort && was_moved(context, child_relative)) {
+                    free(entries[i]);
+                    continue;
+                }
                 long id = 0;
-                if (dir_unchanged &&
+                if (allow_skip &&
                     file_unchanged(context, child_relative, &target, &id)) {
                     remember_unchanged(context, id);
                 } else {
@@ -2016,8 +2198,12 @@ static void scan_directory(scan_context *context, const char *absolute,
                 free(entries[i]);
                 continue;
             }
+            if (context->sort && was_moved(context, child_relative)) {
+                free(entries[i]);
+                continue;
+            }
             long id = 0;
-            if (dir_unchanged &&
+            if (allow_skip &&
                 file_unchanged(context, child_relative, &info, &id)) {
                 remember_unchanged(context, id);
             } else {
@@ -2043,7 +2229,8 @@ static void scan_directory(scan_context *context, const char *absolute,
 }
 
 int scan_library(crom_db *database, long library_id, const char *root,
-                 long *games, char *error, size_t error_size)
+                 int sort, long *games, long *moved, long *skipped,
+                 char *error, size_t error_size)
 {
     char canonical[CROM_PATH_MAX];
     if (!realpath(root, canonical)) {
@@ -2063,6 +2250,7 @@ int scan_library(crom_db *database, long library_id, const char *root,
     memset(&context, 0, sizeof(context));
     context.database = database;
     context.library_id = library_id;
+    context.sort = sort;
     snprintf(context.root, sizeof(context.root), "%s", canonical);
 
     /* Load what the previous scan knew so unchanged files can be skipped
@@ -2163,8 +2351,12 @@ int scan_library(crom_db *database, long library_id, const char *root,
     dir_cache_flush(&context);
     /* Report the size of the index, not just what this scan had to rewrite. */
     context.games += (long)context.unchanged_count;
-    index_free(&context);
     if (games)
         *games = context.games;
+    if (moved)
+        *moved = context.moved;
+    if (skipped)
+        *skipped = context.skipped;
+    index_free(&context);
     return 0;
 }

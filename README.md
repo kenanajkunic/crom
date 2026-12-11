@@ -127,6 +127,15 @@ Saturn/Dreamcast boot markers are recognised too. Images that cannot be
 identified should live in a platform folder (for example `psp/`), where the
 folder name wins.
 
+Loose files can be tidied up: **Sort loose files** in the Libraries dialog, or
+`POST /api/scan?sort=1`, moves any ROM that sits outside a platform folder into
+the folder its platform calls for (`gb/`, `nes/`, …). Only single-file games
+are moved — a `.cue`/`.gdi`/`.m3u` set, or a folder that carries its own
+`media/`, is left where it is. Artwork named after the ROM (`Game-boxart.png`
+and friends) moves with it, an existing file at the destination is never
+overwritten (that file is reported as skipped), and a moved game keeps its id,
+saves and user data because its content fingerprint is unchanged.
+
 The upload dialog detects the platform from the file extension (`.gba`, `.nes`,
 `.sfc`, `.cso`, `.pbp`, `.p8.png`, and so on). For a bare `.iso`, `.bin` or
 `.img` it reads the first megabyte and sniffs the same disc markers before
@@ -379,7 +388,7 @@ then writes a fresh file.
 | POST | `/api/games/<id>/user?favorite=1&status=playing&rating=4&notes=...` | update user data; `play=1` records a play, `seconds=N` adds play time |
 | POST | `/api/games/<id>/metadata?title=...&platform=...&release_date=...` | update metadata and write `gamelist.xml` |
 | POST | `/api/upload?platform=gb&filename=x.gb&library=1&overwrite=1` | upload a ROM (raw body) |
-| POST | `/api/scan` | rescan libraries (`?library=<id>` for one) |
+| POST | `/api/scan` | rescan libraries (`?library=<id>` for one); `?sort=1` also moves loose ROMs into their platform folders and reports `moved`/`skipped` |
 | GET/POST | `/api/libraries` | list libraries, or add one with `?name=...&path=...` |
 | DELETE | `/api/libraries/<id>` | remove a library |
 | POST | `/api/remove-library?id=<id>` | legacy remove endpoint |

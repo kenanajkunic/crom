@@ -41,6 +41,10 @@ static char web_root_canonical[CROM_PATH_MAX];
 static pthread_mutex_t scan_mutex = PTHREAD_MUTEX_INITIALIZER;
 static volatile sig_atomic_t stopping;
 static int allow_remote_writes;
+/* One log line per request when --access-log is on. The status is recorded by
+   the response helpers on the connection's thread. */
+static int access_log_enabled;
+static __thread int response_status;
 
 
 
@@ -77,6 +81,10 @@ struct request_state {
     long long size;
     int overwrite;
     int too_large;
+    char method[16];
+    char url[CROM_PATH_MAX];
+    struct timespec started;
+    int logged;
     char error[512];
 };
 
@@ -135,6 +143,7 @@ static enum MHD_Result send_buffer(struct MHD_Connection *connection,
                                 content_type);
     MHD_add_response_header(response, MHD_HTTP_HEADER_CACHE_CONTROL, "no-store");
     add_security_headers(response);
+    response_status = (int)status;
     enum MHD_Result result = MHD_queue_response(connection, status, response);
     MHD_destroy_response(response);
     return result;
@@ -455,6 +464,9 @@ static int decode_basic(const char *header, char *output, size_t capacity,
     return 1;
 }
 
+/* 1 when the request is authenticated, 0 when it carried no usable
+   credentials, -1 when it carried the wrong ones. Only the last case feeds
+   the brute-force limiter, so a browser's first challenge is not counted. */
 static int request_authenticated(struct MHD_Connection *connection)
 {
     if (!authentication.enabled)
@@ -470,11 +482,124 @@ static int request_authenticated(struct MHD_Connection *connection)
              authentication.password);
     size_t expected_length = strlen(expected);
     if (decoded_length != expected_length)
-        return 0;
+        return -1;
     unsigned char difference = 0;
     for (size_t i = 0; i < expected_length; ++i)
         difference |= (unsigned char)(decoded[i] ^ expected[i]);
-    return difference == 0;
+    return difference == 0 ? 1 : -1;
+}
+
+/* ---- brute-force protection ------------------------------------------ */
+
+#define AUTH_FAILURE_SLOTS 256
+#define AUTH_FAILURE_LIMIT 10
+#define AUTH_FAILURE_WINDOW 60
+
+typedef struct {
+    char ip[64];
+    time_t window;
+    unsigned count;
+    int valid;
+} auth_failure;
+
+static auth_failure auth_failures[AUTH_FAILURE_SLOTS];
+static pthread_mutex_t auth_failure_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void connection_ip(struct MHD_Connection *connection, char *out,
+                          size_t capacity)
+{
+    out[0] = '\0';
+    const union MHD_ConnectionInfo *info = MHD_get_connection_info(
+        connection, MHD_CONNECTION_INFO_CLIENT_ADDRESS);
+    if (!info || !info->client_addr)
+        return;
+    if (info->client_addr->sa_family == AF_INET) {
+        const struct sockaddr_in *address =
+            (const struct sockaddr_in *)info->client_addr;
+        inet_ntop(AF_INET, &address->sin_addr, out, (socklen_t)capacity);
+    } else if (info->client_addr->sa_family == AF_INET6) {
+        const struct sockaddr_in6 *address =
+            (const struct sockaddr_in6 *)info->client_addr;
+        inet_ntop(AF_INET6, &address->sin6_addr, out, (socklen_t)capacity);
+    }
+}
+
+/* Caller holds the mutex. */
+static auth_failure *auth_failure_slot(const char *ip, int create)
+{
+    auth_failure *free_slot = NULL;
+    for (size_t i = 0; i < AUTH_FAILURE_SLOTS; ++i) {
+        if (auth_failures[i].valid &&
+            strcmp(auth_failures[i].ip, ip) == 0)
+            return &auth_failures[i];
+        if (!auth_failures[i].valid && !free_slot)
+            free_slot = &auth_failures[i];
+    }
+    if (!create || !free_slot)
+        return NULL;
+    memset(free_slot, 0, sizeof(*free_slot));
+    snprintf(free_slot->ip, sizeof(free_slot->ip), "%s", ip);
+    free_slot->valid = 1;
+    return free_slot;
+}
+
+static int auth_rate_limited(const char *ip)
+{
+    int limited = 0;
+    pthread_mutex_lock(&auth_failure_mutex);
+    auth_failure *entry = auth_failure_slot(ip, 0);
+    if (entry) {
+        time_t now = time(NULL);
+        if (now - entry->window >= AUTH_FAILURE_WINDOW) {
+            entry->valid = 0;
+        } else {
+            limited = entry->count >= AUTH_FAILURE_LIMIT;
+        }
+    }
+    pthread_mutex_unlock(&auth_failure_mutex);
+    return limited;
+}
+
+static void auth_record_failure(const char *ip)
+{
+    pthread_mutex_lock(&auth_failure_mutex);
+    auth_failure *entry = auth_failure_slot(ip, 1);
+    if (entry) {
+        time_t now = time(NULL);
+        if (now - entry->window >= AUTH_FAILURE_WINDOW) {
+            entry->window = now;
+            entry->count = 0;
+        }
+        if (!entry->window)
+            entry->window = now;
+        ++entry->count;
+    }
+    pthread_mutex_unlock(&auth_failure_mutex);
+}
+
+static void auth_clear_failures(const char *ip)
+{
+    pthread_mutex_lock(&auth_failure_mutex);
+    auth_failure *entry = auth_failure_slot(ip, 0);
+    if (entry)
+        entry->valid = 0;
+    pthread_mutex_unlock(&auth_failure_mutex);
+}
+
+static enum MHD_Result too_many_requests(struct MHD_Connection *connection)
+{
+    struct MHD_Response *response = MHD_create_response_from_buffer(
+        0, "", MHD_RESPMEM_PERSISTENT);
+    if (!response)
+        return MHD_NO;
+    MHD_add_response_header(response, "Retry-After", "60");
+    MHD_add_response_header(response, MHD_HTTP_HEADER_CACHE_CONTROL, "no-store");
+    add_security_headers(response);
+    response_status = MHD_HTTP_TOO_MANY_REQUESTS;
+    enum MHD_Result result = MHD_queue_response(
+        connection, MHD_HTTP_TOO_MANY_REQUESTS, response);
+    MHD_destroy_response(response);
+    return result;
 }
 
 static enum MHD_Result authentication_required(struct MHD_Connection *connection)
@@ -487,6 +612,7 @@ static enum MHD_Result authentication_required(struct MHD_Connection *connection
                             "Basic realm=\"crom\", charset=\"UTF-8\"");
     MHD_add_response_header(response, MHD_HTTP_HEADER_CACHE_CONTROL, "no-store");
     add_security_headers(response);
+    response_status = MHD_HTTP_UNAUTHORIZED;
     enum MHD_Result result = MHD_queue_response(
         connection, MHD_HTTP_UNAUTHORIZED, response);
     MHD_destroy_response(response);
@@ -741,6 +867,7 @@ static enum MHD_Result send_not_modified(struct MHD_Connection *connection,
     MHD_add_response_header(response, MHD_HTTP_HEADER_CACHE_CONTROL,
                             cache_control);
     add_security_headers(response);
+    response_status = MHD_HTTP_NOT_MODIFIED;
     enum MHD_Result result =
         MHD_queue_response(connection, MHD_HTTP_NOT_MODIFIED, response);
     MHD_destroy_response(response);
@@ -823,6 +950,7 @@ static enum MHD_Result serve_file(struct MHD_Connection *connection,
                                 content_range);
     }
     add_security_headers(response);
+    response_status = partial > 0 ? MHD_HTTP_PARTIAL_CONTENT : MHD_HTTP_OK;
     enum MHD_Result result = MHD_queue_response(
         connection, partial > 0 ? MHD_HTTP_PARTIAL_CONTENT : MHD_HTTP_OK,
         response);
@@ -1332,6 +1460,7 @@ static enum MHD_Result serve_static_gzip(struct MHD_Connection *connection,
     MHD_add_response_header(response, "ETag", etag);
     MHD_add_response_header(response, "Last-Modified", last_modified);
     add_security_headers(response);
+    response_status = MHD_HTTP_OK;
     enum MHD_Result result = MHD_queue_response(connection, MHD_HTTP_OK,
                                                 response);
     MHD_destroy_response(response);
@@ -4536,10 +4665,30 @@ static enum MHD_Result access_handler(void *cls,
         if (!state)
             return MHD_NO;
         *con_cls = state;
-        if (!request_authenticated(connection) &&
-            strcmp(url, "/api/health") != 0) {
+        if (access_log_enabled) {
+            snprintf(state->method, sizeof(state->method), "%s", method);
+            snprintf(state->url, sizeof(state->url), "%s", url);
+            clock_gettime(CLOCK_MONOTONIC, &state->started);
+            state->logged = 1;
+        }
+        int auth = request_authenticated(connection);
+        if (auth <= 0 && strcmp(url, "/api/health") != 0) {
+            char ip[64];
+            connection_ip(connection, ip, sizeof(ip));
+            if (auth < 0) {
+                if (auth_rate_limited(ip)) {
+                    state->done = 1;
+                    return too_many_requests(connection);
+                }
+                auth_record_failure(ip);
+            }
             state->done = 1;
             return authentication_required(connection);
+        }
+        if (auth > 0 && authentication.enabled) {
+            char ip[64];
+            connection_ip(connection, ip, sizeof(ip));
+            auth_clear_failures(ip);
         }
         long game_id = 0;
         enum request_kind upload = upload_route_kind(method, url, &game_id);
@@ -4615,11 +4764,22 @@ static void request_completed(void *cls, struct MHD_Connection *connection,
                               enum MHD_RequestTerminationCode code)
 {
     (void)cls;
-    (void)connection;
     (void)code;
     struct request_state *state = *con_cls;
     if (!state)
         return;
+    if (state->logged) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        double elapsed = (double)(now.tv_sec - state->started.tv_sec) * 1000.0 +
+                         (double)(now.tv_nsec - state->started.tv_nsec) /
+                             1000000.0;
+        char ip[64];
+        connection_ip(connection, ip, sizeof(ip));
+        fprintf(stderr, "crom: %s %s %s %d %.1fms\n",
+                ip[0] ? ip : "-", state->method, state->url, response_status,
+                elapsed);
+    }
     if (state->file)
         fclose(state->file);
     if (state->temporary[0] && access(state->temporary, F_OK) == 0)
@@ -4634,6 +4794,21 @@ static void stop_server(int signal_number)
 {
     (void)signal_number;
     stopping = 1;
+}
+
+/* A password file keeps the secret out of the process list. */
+static int read_password_file(const char *path, char *out, size_t capacity)
+{
+    FILE *file = fopen(path, "r");
+    if (!file)
+        return -1;
+    size_t used = fread(out, 1, capacity - 1, file);
+    fclose(file);
+    while (used && (out[used - 1] == '\n' || out[used - 1] == '\r' ||
+                    out[used - 1] == ' ' || out[used - 1] == '\t'))
+        --used;
+    out[used] = '\0';
+    return used ? 0 : -1;
 }
 
 /* Where the binary lives, so an installed layout can find its assets. */
@@ -4716,6 +4891,8 @@ static void usage(FILE *out)
             "  --no-scan             do not scan libraries at startup\n"
             "  --watch[=SECONDS]     rescan when library files change (default 15)\n"
             "  --no-watch            disable the library watcher\n"
+            "  --password-file PATH  read the Basic auth password from a file\n"
+            "  --access-log          log one line per request\n"
             "  --allow-remote-writes permit uploads/scans from non-loopback clients\n"
             "  --version             print the version and exit\n"
             "  --help                show this help\n",
@@ -4731,6 +4908,8 @@ int main(int argc, char **argv)
     unsigned watch_seconds = 15;
     char cli_libraries[32][CROM_PATH_MAX];
     size_t cli_library_count = 0;
+    int access_log_flag = 0;
+    const char *password_file = NULL;
 
     memset(&authentication, 0, sizeof(authentication));
     snprintf(authentication.username, sizeof(authentication.username), "crom");
@@ -4781,6 +4960,10 @@ int main(int argc, char **argv)
             watch_seconds = (unsigned)value;
         } else if (strcmp(argument, "--no-watch") == 0) {
             watch = 0;
+        } else if (strcmp(argument, "--access-log") == 0) {
+            access_log_flag = 1;
+        } else if (strcmp(argument, "--password-file") == 0 && i + 1 < argc) {
+            password_file = argv[++i];
         } else if (strcmp(argument, "--allow-remote-writes") == 0) {
             allow_remote_writes = 1;
         } else {
@@ -4793,6 +4976,19 @@ int main(int argc, char **argv)
         fputs("crom: invalid port\n", stderr);
         return 2;
     }
+    const char *environment_password_file = getenv("CROM_PASSWORD_FILE");
+    if (!password_file && environment_password_file && *environment_password_file)
+        password_file = environment_password_file;
+    if (!authentication.password[0] && password_file) {
+        if (read_password_file(password_file, authentication.password,
+                               sizeof(authentication.password)) != 0) {
+            fprintf(stderr, "crom: cannot read password file: %s\n",
+                    password_file);
+            return 1;
+        }
+    }
+    if (access_log_flag || getenv("CROM_ACCESS_LOG"))
+        access_log_enabled = 1;
     const char *environment_password = getenv("CROM_PASSWORD");
     if (!authentication.password[0] && environment_password)
         snprintf(authentication.password, sizeof(authentication.password),

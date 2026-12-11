@@ -22,6 +22,7 @@ find_free_port() {
 PORT=${CROM_TEST_PORT:-$(find_free_port 18298)}
 AUTH_PORT=$(find_free_port $((PORT + 1)))
 WATCH_PORT=$(find_free_port $((AUTH_PORT + 1)))
+PW_PORT=$(find_free_port $((WATCH_PORT + 1)))
 BASE="http://127.0.0.1:$PORT"
 AUTH_BASE="http://127.0.0.1:$AUTH_PORT"
 WATCH_BASE="http://127.0.0.1:$WATCH_PORT"
@@ -29,6 +30,7 @@ WATCH_BASE="http://127.0.0.1:$WATCH_PORT"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/crom-smoke.XXXXXX")
 SERVER_PID=
 AUTH_PID=
+PW_PID=
 WATCH_PID=
 PASS=0
 FAIL=0
@@ -36,6 +38,7 @@ FAIL=0
 cleanup() {
     [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true
     [ -n "$AUTH_PID" ] && kill "$AUTH_PID" 2>/dev/null || true
+    [ -n "$PW_PID" ] && kill "$PW_PID" 2>/dev/null || true
     [ -n "$WATCH_PID" ] && kill "$WATCH_PID" 2>/dev/null || true
     wait 2>/dev/null || true
     rm -rf "$TMP"
@@ -1075,6 +1078,26 @@ check_status "path traversal rejected" 404 \
 check_contains "scripts revalidate" "$(curl -sSI "$BASE/app.js")" \
     'Cache-Control: no-cache'
 
+printf '==> password file\n'
+printf 'secret\n' > "$TMP/password"
+XDG_STATE_HOME="$TMP/pw-state" XDG_CONFIG_HOME="$TMP/pw-config" \
+    ./build/crom --library "Smoke=$TMP/roms" --host 127.0.0.1 \
+    --port "$PW_PORT" --password-file "$TMP/password" --no-watch \
+    >"$TMP/pw.log" 2>&1 &
+PW_PID=$!
+if wait_for_server "http://127.0.0.1:$PW_PORT" "$PW_PID"; then
+    check_status "password file accepted" 200 \
+        "$(curl -sS -o /dev/null -w '%{http_code}' -u crom:secret \
+            "http://127.0.0.1:$PW_PORT/api/games")"
+    check_status "password file still requires auth" 401 \
+        "$(curl -sS -o /dev/null -w '%{http_code}' \
+            "http://127.0.0.1:$PW_PORT/api/games")"
+else
+    bad "password file server started"
+fi
+stop_pid "$PW_PID"
+PW_PID=
+
 printf '==> authentication\n'
 XDG_STATE_HOME="$TMP/state" XDG_CONFIG_HOME="$TMP/config" \
     ./build/crom --library "Smoke=$TMP/roms" --host 127.0.0.1 \
@@ -1108,6 +1131,17 @@ else
     check_status "lowercase scheme accepted" 200 \
         "$(curl -sS -o /dev/null -w '%{http_code}' \
             -H 'Authorization: basic Y3JvbTpzZWNyZXQ=' "$AUTH_BASE/api/games")"
+    attempts=0
+    throttled=0
+    while [ "$attempts" -lt 12 ]; do
+        throttled=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -u crom:wrong "$AUTH_BASE/api/games")
+        attempts=$((attempts + 1))
+    done
+    check_status "repeated failures are throttled" 429 "$throttled"
+    check_status "correct password still accepted while throttled" 200 \
+        "$(curl -sS -o /dev/null -w '%{http_code}' -u crom:secret \
+            "$AUTH_BASE/api/games")"
 fi
 
 stop_pid "$AUTH_PID"

@@ -62,7 +62,9 @@ Command-line options:
 --host ADDRESS           bind address (default 127.0.0.1)
 --port PORT              bind port (default 8098)
 --password PASSWORD      enable HTTP Basic authentication
+--password-file PATH     read the password from a file instead
 --username NAME          Basic auth username (default crom)
+--access-log             log one line per request
 --web-root PATH          web assets directory (default web)
 --no-scan                do not scan libraries at startup
 --watch[=SECONDS]        rescan when library files change (default 15)
@@ -95,6 +97,8 @@ file is treated as a new game.
 Equivalent environment variables:
 
 - `CROM_PASSWORD`, `CROM_USERNAME` — enable/configure Basic auth
+- `CROM_PASSWORD_FILE` — read the password from a file
+- `CROM_ACCESS_LOG=1` — log one line per request
 - `CROM_ALLOW_REMOTE_WRITES=1` — allow writes from non-loopback clients
 - `CROM_WATCH_SECONDS=N` — watcher interval in seconds (`0` disables)
 
@@ -394,7 +398,15 @@ Maintenance → Clear orphaned saves**. Removing a library does the same.
 By default crom binds to `127.0.0.1` and only allows writes (uploads, scans,
 library changes, user-data changes, save deletion) from loopback clients.
 Setting a password enables HTTP Basic auth; authenticated requests may write
-from any address. `CROM_ALLOW_REMOTE_WRITES=1` or `--allow-remote-writes`
+from any address. Wrong credentials are rate limited per client address: after
+10 failures within a minute that address gets `429 Too Many Requests` until the
+window passes, while correct credentials are still accepted, so the limiter
+cannot lock you out. Keep the secret out of the process list with
+`--password-file` or `CROM_PASSWORD_FILE`.
+
+`--access-log` (or `CROM_ACCESS_LOG=1`) writes one line per request — client,
+method, path, status and duration — to stderr, which is what systemd and
+Docker capture. `CROM_ALLOW_REMOTE_WRITES=1` or `--allow-remote-writes`
 disables the loopback restriction without authentication, so use it only on a
 trusted network.
 

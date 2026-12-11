@@ -758,11 +758,25 @@ body.overview-mode {
 }
 body.overview-mode .play-bar {
   justify-content: flex-start;
-  padding: 12px 24px;
+  /* Same box as the library header: .main is capped at 1380px with a 32px
+     gutter, and the topbar fills its content box. Centre the play bar over
+     the same 1316px instead of letting it run edge to edge. */
+  width: calc(100% - 64px);
+  max-width: 1316px;
+  margin: 0 auto;
+  padding: 12px 0;
   background: rgba(var(--bg-rgb), 0.72);
   border-bottom: 1px solid rgba(var(--tint-rgb), 0.06);
   -webkit-backdrop-filter: blur(22px) saturate(160%);
   backdrop-filter: blur(22px) saturate(160%);
+}
+/* .main uses a 16px gutter below 780px; keep the header in step. */
+@media (max-width: 780px) {
+  body.overview-mode .play-bar {
+    width: calc(100% - 32px);
+    max-width: none;
+    padding: 12px 0;
+  }
 }
 body.overview-mode .play-heading,
 body.overview-mode .play-actions { display: none; }

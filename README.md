@@ -1,7 +1,7 @@
 # crom
 
-A small, self-hosted ROM manager in the spirit of RomM — written as a single C
-binary with a static vanilla-JS front end. Point it at one or more folders of
+A small, self-hosted ROM manager written as a single C binary with a static
+vanilla-JS front end. Point it at one or more folders of
 ROMs and it gives you a browsable library with a homepage, continue-playing
 and recently-added shelves, metadata, artwork, live search that updates as you
 type, grid and list views, platform/status filters, downloads, saves, save
@@ -24,6 +24,20 @@ from Wikipedia and Wikidata, as described under
   fit together.
 - [Contributing](CONTRIBUTING.md) — build, tests and conventions.
 - [Changelog](CHANGELOG.md) — what changed in each release.
+
+## Releases
+
+Each tagged release publishes prebuilt archives for Linux (amd64 and arm64).
+An archive contains the binary, the web assets, the docs and the packaging
+files. A `SHA256SUMS` file covers every archive. macOS builds from source with
+Homebrew dependencies, as described under [Requirements](#requirements); use
+the `make` flow above.
+
+Container images are published to GitHub Container Registry at
+`ghcr.io/OWNER/crom` (replace `OWNER` with the repository owner), tagged with
+the release version, the minor version and `latest`. Images and release
+archives bundle EmulatorJS, so in-browser play works without a separate
+download step.
 
 ## Requirements
 
@@ -261,9 +275,9 @@ nothing else. EmulatorJS fills the viewport, and its quit button returns to the
 game overview. Opening `/play/<game-id>` directly starts the same way, using the
 newest save, compatible state, and saved core. Phones keep the full-viewport
 stage; on the overview, the saves panel becomes a slide-up sheet with a
-**Saves** button in the top bar. EmulatorJS itself is a separate third-party
-download and is not committed with crom. Install the stable assets into
-`web/emulatorjs/`:
+**Saves** button in the top bar. Release archives and container images bundle
+EmulatorJS. It is not committed to the repository, so a source build installs
+the stable assets into `web/emulatorjs/`:
 
 ```sh
 make emulatorjs
@@ -378,12 +392,12 @@ adjust the paths, then `systemctl enable --now crom`. The unit keeps state in
 `~/Library/LaunchAgents/`, replace `CHANGE_ME` with your user name, then
 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.crom.server.plist`.
 
-**Docker**: run `make emulatorjs` once so `web/emulatorjs` exists, then
-`docker compose up -d --build`. The compose file mounts `./roms` read-only,
-keeps state and configuration in named volumes, and publishes port 8098. The
-container starts on `0.0.0.0`; set `CROM_PASSWORD` (or keep the published port
-bound to `127.0.0.1`) before exposing it. Without `make emulatorjs` the image
-still works, it just cannot play games in the browser.
+**Docker**: build locally with `docker compose up -d --build`, or pull a
+published image (`image: ghcr.io/OWNER/crom:latest`, replacing `OWNER`) and
+skip the build. The image bundles EmulatorJS, so no extra download is needed. The compose file
+mounts `./roms` read-only, keeps state and configuration in named volumes, and
+publishes port 8098. The container starts on `0.0.0.0`; set `CROM_PASSWORD`
+(or keep the published port bound to `127.0.0.1`) before exposing it.
 
 ## State and configuration
 
@@ -526,3 +540,12 @@ root-level gamelists, BIOS upload/download, cue/bin sidecar handling, on-demand
 disc archives, library management, orphan cleanup, database schema upgrades,
 cross-origin write rejection, conditional requests and Basic auth. It exits
 non-zero on the first failure and cleans up after itself.
+
+## License
+
+crom is licensed under the [GNU Affero General Public License, version 3 or
+later](LICENSE). Running a modified crom as a network service means offering
+its users the corresponding source, as section 13 of the license describes.
+
+Bundled third-party components and their licenses are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

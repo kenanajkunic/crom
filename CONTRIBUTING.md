@@ -74,6 +74,20 @@ They are gitignored and must not be added to a commit.
   SEO on the pages you touched.
 - Do not add unlabelled icon buttons, and do not remove focus outlines.
 
+## License
+
+crom is licensed under AGPL-3.0-or-later. By contributing you agree that your
+changes are released under the same terms. New third-party code or assets must
+be license-compatible and recorded in `THIRD_PARTY_NOTICES.md`.
+
+## Releases
+
+`main` stays releasable. A release commits the version bump in
+`src/crom.h`, turns the `CHANGELOG.md` Unreleased section into a dated version
+heading, and gets an annotated `vX.Y.Z` tag. Pushing the tag runs the release
+workflow: tests, Linux and macOS archives, `SHA256SUMS`, the GitHub release and
+the multi-arch container image.
+
 ## Commit messages
 
 Use the style already in the log: a lowercase area, a colon, then a short

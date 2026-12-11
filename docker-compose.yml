@@ -1,7 +1,9 @@
 services:
   crom:
     build: .
-    image: crom
+    image: crom:local
+    # To use a published multi-arch image, remove `build` and use:
+    # image: ghcr.io/OWNER/crom:latest
     restart: unless-stopped
     ports:
       - "8098:8098"

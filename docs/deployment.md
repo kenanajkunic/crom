@@ -126,16 +126,23 @@ Logs go to the path in `StandardOutPath` / `StandardErrorPath`.
 
 ## Docker
 
-Install the EmulatorJS assets before building if you want in-browser play:
+Published images bundle EmulatorJS, so in-browser play works without a separate
+download. Replace `OWNER` with the GitHub user or organisation that publishes
+the image:
 
 ```sh
-make emulatorjs
-docker compose up -d --build
+docker pull ghcr.io/OWNER/crom:latest
+docker run -d --name crom -p 127.0.0.1:8098:8098 \
+  -v "$PWD/roms:/roms:ro" \
+  -v crom-state:/state -v crom-config:/config \
+  ghcr.io/OWNER/crom:latest
 ```
 
+To build from source instead, run `docker compose up -d --build`; the image
+build fetches EmulatorJS itself.
+
 The compose file publishes `8098`, mounts `./roms` read-only and keeps state
-and configuration in named volumes. Without `make emulatorjs` the image still
-works for browsing, downloads, artwork and saves.
+and configuration in named volumes.
 
 The image runs as root, which matters in two ways:
 

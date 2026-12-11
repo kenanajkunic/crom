@@ -13,7 +13,7 @@
 #include <stdint.h>
 #include <sqlite3.h>
 
-#define CROM_VERSION "0.1.0"
+#define CROM_VERSION "0.2.0"
 #define CROM_PATH_MAX 4096
 #define CROM_MAX_LIBRARIES 64
 

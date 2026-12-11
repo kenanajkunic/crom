@@ -6,7 +6,7 @@ All notable changes to crom are recorded here. The format follows
 or options, a major release may change the database schema in a way that needs
 a manual step.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-11
 
 ### Added
 
@@ -15,12 +15,19 @@ a manual step.
   platform folders, carries `gamelist.xml`/`media` along, reports conflicts and
   unidentifiable files, and keeps game ids, saves and play time. The plan is
   also available from `POST /api/scan?sort=1&dry_run=1&library=<id>`.
+- Release automation: a tag runs the smoke tests, builds archives for Linux
+  amd64/arm64 and macOS arm64, publishes `SHA256SUMS`, and pushes a multi-arch
+  container image to GitHub Container Registry.
+- Release archives and container images bundle EmulatorJS.
+- `THIRD_PARTY_NOTICES.md` records bundled components and their licenses.
 
 ### Changed
 
 - Organizing is always explicit: scans and the watcher never move files, and
   the old global **Sort loose files** action is now an **Organize** action on
   each library.
+- crom is licensed under AGPL-3.0-or-later.
+- The container image no longer needs a manual `make emulatorjs` step.
 
 ## [0.1.0] - 2026-12-11
 

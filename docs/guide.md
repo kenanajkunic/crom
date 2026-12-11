@@ -139,8 +139,9 @@ you confirm.
 
 ## 6. Play in the browser
 
-In-browser play uses [EmulatorJS](https://emulatorjs.org/), which is not
-committed to this repository. Install it once:
+In-browser play uses [EmulatorJS](https://emulatorjs.org/). Release archives
+and container images include it; it is not committed to the repository, so a
+source build installs it once:
 
 ```sh
 make emulatorjs

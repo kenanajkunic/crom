@@ -63,6 +63,69 @@ int rm_rf(const char *path)
     return result;
 }
 
+/* Identity of a ROM's content, used to keep a game's row (and with it its
+   saves and user data) when the file is renamed or moved. Small files are
+   hashed whole; large ones by size plus a sample from each end, so pointing
+   crom at a multi-gigabyte disc image does not turn a scan into a hash run.
+   This is an identity check, not a verification checksum. */
+#define CONTENT_KEY_SAMPLE (4u << 20)
+
+static int hash_chunk(sha256_ctx *ctx, int fd, size_t length,
+                      unsigned char *buffer, size_t capacity)
+{
+    while (length) {
+        size_t want = length < capacity ? length : capacity;
+        ssize_t got = read(fd, buffer, want);
+        if (got < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (got == 0)
+            return -1;
+        sha256_update(ctx, buffer, (size_t)got);
+        length -= (size_t)got;
+    }
+    return 0;
+}
+
+int file_content_key(const char *path, long long size, char out[65])
+{
+    if (size < 0)
+        return -1;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    sha256_ctx ctx;
+    sha256_init(&ctx);
+    char header[32];
+    int header_length = snprintf(header, sizeof(header), "%lld:", size);
+    if (header_length > 0)
+        sha256_update(&ctx, header, (size_t)header_length);
+    unsigned char buffer[64 * 1024];
+    int result = 0;
+    if (size <= (long long)CONTENT_KEY_SAMPLE * 2) {
+        result = hash_chunk(&ctx, fd, (size_t)size, buffer, sizeof(buffer));
+    } else {
+        if (hash_chunk(&ctx, fd, CONTENT_KEY_SAMPLE, buffer, sizeof(buffer)) != 0 ||
+            lseek(fd, size - (long long)CONTENT_KEY_SAMPLE, SEEK_SET) < 0 ||
+            hash_chunk(&ctx, fd, CONTENT_KEY_SAMPLE, buffer, sizeof(buffer)) != 0)
+            result = -1;
+    }
+    close(fd);
+    if (result != 0)
+        return -1;
+    unsigned char digest[32];
+    sha256_final(&ctx, digest);
+    static const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof(digest); ++i) {
+        out[i * 2] = hex[digest[i] >> 4];
+        out[i * 2 + 1] = hex[digest[i] & 15];
+    }
+    out[64] = '\0';
+    return 0;
+}
+
 int mkdir_p(const char *path, char *error, size_t error_size)
 {
     char copy[CROM_PATH_MAX];

@@ -152,7 +152,7 @@ check_contains "library listed" "$libraries" '"name":"Smoke"'
 check_contains "library count" "$libraries" '"count":2'
 
 config=$(curl -fsS "$BASE/api/config")
-check_contains "config reports schema version" "$config" '"schema":3'
+check_contains "config reports schema version" "$config" '"schema":4'
 
 platforms=$(curl -fsS "$BASE/api/platforms")
 check_contains "platform summary total" "$platforms" '"total":2'
@@ -276,7 +276,7 @@ check_contains "search by vendor" "$filtered" '"total":2'
 
 health=$(curl -fsS "$BASE/api/health")
 check_contains "health reports version" "$health" '"version":"'
-check_contains "health reports schema" "$health" '"schema":3'
+check_contains "health reports schema" "$health" '"schema":4'
 check_contains "health reports games" "$health" '"games":2'
 check_contains "health reports libraries" "$health" '"libraries":1'
 
@@ -882,6 +882,29 @@ printf 'AAAA-BB' > "$TMP/inc/roms/gb/Two.gb"
 curl -fsS -X POST "$BASE/api/scan" >/dev/null
 inc=$(curl -fsS "$BASE/api/games?q=Two")
 check_contains "rescan picks up a changed file" "$inc" '"size":7'
+
+inc_two=$(curl -fsS "$BASE/api/games?q=Two.gb" |
+    sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' | head -n 1)
+curl -fsS -X POST \
+    "$BASE/api/games/$inc_two/user?favorite=1&notes=keep%20me" >/dev/null
+printf 'INCSAVE' | curl -fsS -X POST --data-binary @- \
+    "$BASE/api/games/$inc_two/saves?kind=save&filename=inc.srm" >/dev/null
+mv "$TMP/inc/roms/gb/Two.gb" "$TMP/inc/roms/gb/Two Renamed.gb"
+curl -fsS -X POST "$BASE/api/scan" >/dev/null
+moved=$(curl -fsS "$BASE/api/games?q=Two%20Renamed")
+if [ -n "$inc_two" ]; then
+    check_contains "rename keeps the game id" "$moved" "\"id\":$inc_two,"
+else
+    bad "rename keeps the game id (no id)"
+fi
+check_contains "rename keeps favorites" "$moved" '"favorite":true'
+check_contains "rename keeps notes" "$moved" '"notes":"keep me"'
+check_contains "rename keeps saves" "$moved" '"saveCount":1'
+if [ -n "$inc_two" ] && [ -d "$TMP/state/crom/saves/$inc_two" ]; then
+    ok "rename keeps save files"
+else
+    bad "rename keeps save files"
+fi
 
 rm "$TMP/inc/roms/gb/One.gb"
 curl -fsS -X POST "$BASE/api/scan" >/dev/null

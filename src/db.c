@@ -58,8 +58,9 @@ static int character_dir(const char *environment, const char *fallback_suffix,
 
 /* Schema version handled by `migrations`. Version 1 is the original layout;
    version 2 gives save_cores a cascading foreign key; version 3 adds the
-   directory stamps that let a rescan skip unchanged files. */
-#define CROM_SCHEMA_VERSION 3
+   directory stamps that let a rescan skip unchanged files; version 4 adds the
+   content key that keeps a game's identity across renames. */
+#define CROM_SCHEMA_VERSION 4
 
 static const char *schema =
     "PRAGMA journal_mode=WAL;"
@@ -174,6 +175,12 @@ static const migration_t migrations[] = {
      " scan_id INTEGER NOT NULL DEFAULT 0,"
      " PRIMARY KEY(library_id,path));"
      "PRAGMA user_version=3;"
+     "COMMIT;"},
+    {4, "content identity for games",
+     "BEGIN IMMEDIATE;"
+     "ALTER TABLE games ADD COLUMN content_key TEXT;"
+     "CREATE INDEX IF NOT EXISTS games_content ON games(content_key);"
+     "PRAGMA user_version=4;"
      "COMMIT;"},
 };
 
@@ -439,9 +446,9 @@ static const char *scan_upsert_sql =
     "INSERT INTO games(library_id,platform,path,filename,title,sort_title,"
     "region,revision,disc,year,size,mtime,box_art,screenshot,marquee,"
     "fanart,video,description,developer,publisher,genre,players,"
-    "release_date,rating,scan_id)"
+    "release_date,rating,scan_id,content_key)"
     " VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,"
-    "?17,?18,?19,?20,?21,?22,?23,?24,?25)"
+    "?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)"
     " ON CONFLICT(library_id,path) DO UPDATE SET"
     " platform=excluded.platform,filename=excluded.filename,"
     " title=excluded.title,sort_title=excluded.sort_title,"
@@ -452,7 +459,8 @@ static const char *scan_upsert_sql =
     " description=excluded.description,developer=excluded.developer,"
     " publisher=excluded.publisher,genre=excluded.genre,"
     " players=excluded.players,release_date=excluded.release_date,"
-    " rating=excluded.rating,scan_id=excluded.scan_id";
+    " rating=excluded.rating,scan_id=excluded.scan_id,"
+    " content_key=excluded.content_key";
 
 int db_begin_scan(crom_db *database, long library_id, long *scan_id,
                   sqlite3_stmt **statement, char *error, size_t error_size)
@@ -561,7 +569,134 @@ int db_write_game(sqlite3_stmt *statement, long library_id, long scan_id,
     else
         sqlite3_bind_null(statement, 24);
     sqlite3_bind_int64(statement, 25, scan_id);
+    bind_optional_text(statement, 26, game->content_key);
     return sqlite3_step(statement) == SQLITE_DONE ? 0 : -1;
+}
+
+/* Update an existing row in place. Used when a renamed file adopts the row it
+   used to have, so its id, saves and user data survive. */
+int db_prepare_game_update(crom_db *database, sqlite3_stmt **statement,
+                           char *error, size_t error_size)
+{
+    const char *sql =
+        "UPDATE games SET platform=?1,path=?2,filename=?3,title=?4,"
+        "sort_title=?5,region=?6,revision=?7,disc=?8,year=?9,size=?10,"
+        "mtime=?11,box_art=?12,screenshot=?13,marquee=?14,fanart=?15,"
+        "video=?16,description=?17,developer=?18,publisher=?19,genre=?20,"
+        "players=?21,release_date=?22,rating=?23,scan_id=?24,"
+        "content_key=?25 WHERE id=?26";
+    if (sqlite3_prepare_v2(database->db, sql, -1, statement, NULL) !=
+        SQLITE_OK) {
+        set_db_error(error, error_size, database->db,
+                     "cannot prepare game update");
+        return -1;
+    }
+    return 0;
+}
+
+int db_update_game_row(sqlite3_stmt *statement, long id, long scan_id,
+                       const game_t *game)
+{
+    sqlite3_reset(statement);
+    sqlite3_clear_bindings(statement);
+    sqlite3_bind_text(statement, 1,
+                      game->platform ? game->platform : "unknown", -1,
+                      SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 2, game->path ? game->path : "", -1,
+                      SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 3, game->filename ? game->filename : "", -1,
+                      SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 4, game->title ? game->title : "", -1,
+                      SQLITE_TRANSIENT);
+    sqlite3_bind_text(statement, 5,
+                      game->sort_title ? game->sort_title : "", -1,
+                      SQLITE_TRANSIENT);
+    bind_optional_text(statement, 6, game->region);
+    bind_optional_text(statement, 7, game->revision);
+    sqlite3_bind_int(statement, 8, game->disc);
+    bind_optional_number(statement, 9, game->year);
+    sqlite3_bind_int64(statement, 10, game->size);
+    sqlite3_bind_int64(statement, 11, game->mtime);
+    bind_optional_text(statement, 12, game->box_art);
+    bind_optional_text(statement, 13, game->screenshot);
+    bind_optional_text(statement, 14, game->marquee);
+    bind_optional_text(statement, 15, game->fanart);
+    bind_optional_text(statement, 16, game->video);
+    bind_optional_text(statement, 17, game->description);
+    bind_optional_text(statement, 18, game->developer);
+    bind_optional_text(statement, 19, game->publisher);
+    bind_optional_text(statement, 20, game->genre);
+    bind_optional_text(statement, 21, game->players);
+    bind_optional_text(statement, 22, game->release_date);
+    if (game->has_rating)
+        sqlite3_bind_double(statement, 23, game->rating);
+    else
+        sqlite3_bind_null(statement, 23);
+    sqlite3_bind_int64(statement, 24, scan_id);
+    bind_optional_text(statement, 25, game->content_key);
+    sqlite3_bind_int64(statement, 26, id);
+    return sqlite3_step(statement) == SQLITE_DONE ? 0 : -1;
+}
+
+int db_find_content_key(crom_db *database, long library_id, const char *key,
+                        content_match **matches, size_t *count, char *error,
+                        size_t error_size)
+{
+    *matches = NULL;
+    *count = 0;
+    if (!key || !*key)
+        return 0;
+    sqlite3_stmt *statement = NULL;
+    if (sqlite3_prepare_v2(database->db,
+            "SELECT id,path,mtime FROM games"
+            " WHERE library_id=?1 AND content_key=?2 ORDER BY id", -1,
+            &statement, NULL) != SQLITE_OK) {
+        set_db_error(error, error_size, database->db, "cannot match content");
+        return -1;
+    }
+    sqlite3_bind_int64(statement, 1, library_id);
+    sqlite3_bind_text(statement, 2, key, -1, SQLITE_TRANSIENT);
+    content_match *list = NULL;
+    size_t used = 0;
+    int step;
+    while ((step = sqlite3_step(statement)) == SQLITE_ROW) {
+        content_match *grown = realloc(list, (used + 1) * sizeof(*grown));
+        if (!grown) {
+            db_content_matches_free(list, used);
+            sqlite3_finalize(statement);
+            set_error(error, error_size, "out of memory");
+            return -1;
+        }
+        list = grown;
+        memset(&list[used], 0, sizeof(list[used]));
+        list[used].id = (long)sqlite3_column_int64(statement, 0);
+        list[used].mtime = sqlite3_column_int64(statement, 2);
+        const unsigned char *path = sqlite3_column_text(statement, 1);
+        list[used].path = strdup(path ? (const char *)path : "");
+        if (!list[used].path) {
+            db_content_matches_free(list, used);
+            sqlite3_finalize(statement);
+            set_error(error, error_size, "out of memory");
+            return -1;
+        }
+        ++used;
+    }
+    sqlite3_finalize(statement);
+    if (step != SQLITE_DONE) {
+        db_content_matches_free(list, used);
+        set_db_error(error, error_size, database->db, "cannot match content");
+        return -1;
+    }
+    *matches = list;
+    *count = used;
+    return 0;
+}
+
+void db_content_matches_free(content_match *matches, size_t count)
+{
+    for (size_t i = 0; i < count; ++i)
+        free(matches[i].path);
+    free(matches);
 }
 
 int db_end_scan(crom_db *database, sqlite3_stmt *statement, long library_id,
@@ -666,6 +801,7 @@ void game_free(game_t *game)
     free(game->genre);
     free(game->players);
     free(game->release_date);
+    free(game->content_key);
     memset(game, 0, sizeof(*game));
 }
 
@@ -1751,7 +1887,8 @@ int db_load_game_index(crom_db *database, long library_id,
     *count = 0;
     sqlite3_stmt *statement = NULL;
     if (sqlite3_prepare_v2(database->db,
-            "SELECT id,path,mtime,size FROM games WHERE library_id=?1", -1,
+            "SELECT id,path,mtime,size,content_key FROM games"
+            " WHERE library_id=?1", -1,
             &statement, NULL) != SQLITE_OK) {
         set_db_error(error, error_size, database->db, "cannot read games");
         return -1;
@@ -1775,6 +1912,8 @@ int db_load_game_index(crom_db *database, long library_id,
         list[used].size = sqlite3_column_int64(statement, 3);
         const unsigned char *path = sqlite3_column_text(statement, 1);
         list[used].path = strdup(path ? (const char *)path : "");
+        const unsigned char *key = sqlite3_column_text(statement, 4);
+        list[used].content_key = key ? strdup((const char *)key) : NULL;
         if (!list[used].path) {
             db_game_index_free(list, used);
             sqlite3_finalize(statement);
@@ -1796,8 +1935,10 @@ int db_load_game_index(crom_db *database, long library_id,
 
 void db_game_index_free(game_index_entry *entries, size_t count)
 {
-    for (size_t i = 0; i < count; ++i)
+    for (size_t i = 0; i < count; ++i) {
         free(entries[i].path);
+        free(entries[i].content_key);
+    }
     free(entries);
 }
 

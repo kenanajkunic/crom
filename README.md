@@ -84,6 +84,13 @@ its gamelist or artwork changed. On a 30,000-game library a rescan with
 nothing changed takes about 0.15s instead of 1.9s; the first scan after
 upgrading is a full one.
 
+Each game also stores a fingerprint of its content (SHA-256 of the file, or of
+its size plus a 4 MB sample from each end when it is larger than 8 MB). When a
+file is renamed or moved inside its library, the fingerprint lets the scan
+recognise it and keep the same game id, so saves, save states, favorites,
+notes and play time follow the file instead of being orphaned. A copy of a
+file is treated as a new game.
+
 Equivalent environment variables:
 
 - `CROM_PASSWORD`, `CROM_USERNAME` — enable/configure Basic auth

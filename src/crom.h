@@ -9,6 +9,7 @@
 #endif
 
 #include <stddef.h>
+#include <stdint.h>
 #include <sqlite3.h>
 
 #define CROM_VERSION "0.1.0"
@@ -68,6 +69,7 @@ typedef struct {
     char *release_date;
     double rating;
     int has_rating;
+    char *content_key; /* identity of the ROM content, survives renames */
 } game_t;
 
 void game_init(game_t *game);
@@ -144,7 +146,14 @@ typedef struct {
     long long mtime;
     long long size;
     char *path;
+    char *content_key;
 } game_index_entry;
+
+typedef struct {
+    long id;
+    long long mtime;
+    char *path;
+} content_match;
 
 /* Hashed timestamps for one directory, so a rescan can tell at a glance that
    nothing inside it needs re-reading. */
@@ -159,6 +168,14 @@ int db_load_game_index(crom_db *database, long library_id,
                        game_index_entry **entries, size_t *count, char *error,
                        size_t error_size);
 void db_game_index_free(game_index_entry *entries, size_t count);
+int db_prepare_game_update(crom_db *database, sqlite3_stmt **statement,
+                           char *error, size_t error_size);
+int db_update_game_row(sqlite3_stmt *statement, long id, long scan_id,
+                       const game_t *game);
+int db_find_content_key(crom_db *database, long library_id, const char *key,
+                        content_match **matches, size_t *count, char *error,
+                        size_t error_size);
+void db_content_matches_free(content_match *matches, size_t count);
 int db_touch_games(crom_db *database, long scan_id, const long *ids,
                    size_t count, char *error, size_t error_size);
 int db_load_dir_stamps(crom_db *database, long library_id,
@@ -208,6 +225,19 @@ size_t platform_total(void);
 const char *platform_slug_at(size_t index);
 int platform_slugs_for_query(const char *query, const char **out, int max);
 
+/* ---- sha256 ---------------------------------------------------------- */
+
+typedef struct {
+    uint32_t state[8];
+    uint64_t length;
+    unsigned char buffer[64];
+    size_t used;
+} sha256_ctx;
+
+void sha256_init(sha256_ctx *ctx);
+void sha256_update(sha256_ctx *ctx, const void *data, size_t length);
+void sha256_final(sha256_ctx *ctx, unsigned char out[32]);
+
 /* ---- utilities ------------------------------------------------------- */
 
 int make_path(const char *base, const char *relative, char *out,
@@ -215,6 +245,7 @@ int make_path(const char *base, const char *relative, char *out,
 int path_within(const char *root, const char *candidate);
 int mkdir_p(const char *path, char *error, size_t error_size);
 int rm_rf(const char *path);
+int file_content_key(const char *path, long long size, char out[65]);
 char *read_file(const char *path, size_t *size);
 int write_file_atomic(const char *path, const char *data, size_t size);
 void sanitize_filename(const char *input, char *out, size_t capacity);

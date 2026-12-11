@@ -62,6 +62,7 @@ typedef struct {
     long library_id;
     long scan_id;
     sqlite3_stmt *statement;
+    sqlite3_stmt *update;
     char root[CROM_PATH_MAX];
     gamelist_table entries;
     game_t *collected;
@@ -85,6 +86,17 @@ typedef struct {
     long *unchanged;
     size_t unchanged_count;
     size_t unchanged_capacity;
+    long *adopted;
+    size_t adopted_count;
+    size_t adopted_capacity;
+    struct pending_adopt {
+        size_t index;
+        long long mtime;
+        char *relative;
+        char *key;
+    } *pending;
+    size_t pending_count;
+    size_t pending_capacity;
     int gamelist_loaded;
     long games;
     int failed;
@@ -249,10 +261,118 @@ static int file_unchanged(scan_context *context, const char *relative,
     if (!entry)
         return 0;
     if (entry->mtime != (long long)info->st_mtime ||
-        entry->size != (long long)info->st_size)
+        entry->size != (long long)info->st_size ||
+        !entry->content_key || !*entry->content_key)
         return 0;
     *id = entry->id;
     return 1;
+}
+
+/* When a file appears at a new path, look for a game with the same content
+   whose file is gone. That is a rename or move, so the old row is reused and
+   its saves, favorites and notes stay attached. A duplicate whose file still
+   exists is left alone. */
+static long adopt_renamed(scan_context *context, const char *relative,
+                          const char *key, long long mtime, int exact_only)
+{
+    content_match *matches = NULL;
+    size_t count = 0;
+    if (db_find_content_key(context->database, context->library_id, key,
+                            &matches, &count, NULL, 0) != 0)
+        return 0;
+    long adopted = 0;
+    /* A move keeps the file's modification time while a copy gets a new one,
+       so prefer the candidate that still matches it when several new files
+       share the same content. */
+    int passes = exact_only ? 1 : 2;
+    for (int pass = 0; pass < passes && !adopted; ++pass) {
+    for (size_t i = 0; i < count && !adopted; ++i) {
+        if (strcmp(matches[i].path, relative) == 0)
+            continue;
+        if (pass == 0 && matches[i].mtime != mtime)
+            continue;
+        int taken = 0;
+        for (size_t j = 0; j < context->adopted_count && !taken; ++j)
+            taken = context->adopted[j] == matches[i].id;
+        if (taken)
+            continue;
+        char full[CROM_PATH_MAX];
+        if (make_path(context->root, matches[i].path, full, sizeof(full)) != 0)
+            continue;
+        if (access(full, F_OK) == 0)
+            continue;
+        adopted = matches[i].id;
+        if (context->adopted_count == context->adopted_capacity) {
+            size_t capacity = context->adopted_capacity
+                ? context->adopted_capacity * 2
+                : 8;
+            long *grown = realloc(context->adopted, capacity * sizeof(*grown));
+            if (!grown) {
+                context->failed = 1;
+                snprintf(context->error, sizeof(context->error),
+                         "out of memory");
+                break;
+            }
+            context->adopted = grown;
+            context->adopted_capacity = capacity;
+        }
+        context->adopted[context->adopted_count++] = adopted;
+    }
+    }
+    db_content_matches_free(matches, count);
+    return adopted;
+}
+
+static void remember_pending(scan_context *context, size_t index,
+                             const char *relative, const char *key,
+                             long long mtime)
+{
+    if (context->pending_count == context->pending_capacity) {
+        size_t capacity = context->pending_capacity
+            ? context->pending_capacity * 2
+            : 8;
+        void *grown = realloc(context->pending, capacity * sizeof(*context->pending));
+        if (!grown) {
+            context->failed = 1;
+            snprintf(context->error, sizeof(context->error), "out of memory");
+            return;
+        }
+        context->pending = grown;
+        context->pending_capacity = capacity;
+    }
+    struct pending_adopt *entry = &context->pending[context->pending_count];
+    memset(entry, 0, sizeof(*entry));
+    entry->index = index;
+    entry->mtime = mtime;
+    entry->relative = strdup(relative);
+    entry->key = strdup(key);
+    if (!entry->relative || !entry->key) {
+        free(entry->relative);
+        free(entry->key);
+        context->failed = 1;
+        snprintf(context->error, sizeof(context->error), "out of memory");
+        return;
+    }
+    ++context->pending_count;
+}
+
+/* Files whose content matched an orphan but not its timestamp are resolved
+   here, after the walk, so a moved file wins over a fresh copy of it. */
+static void resolve_pending(scan_context *context)
+{
+    for (int pass = 0; pass < 2; ++pass) {
+        for (size_t i = 0; i < context->pending_count; ++i) {
+            struct pending_adopt *entry = &context->pending[i];
+            if (entry->index >= context->collected_count)
+                continue;
+            if (context->collected[entry->index].id)
+                continue;
+            long id = adopt_renamed(context, entry->relative, entry->key,
+                                    entry->mtime, pass == 0);
+            if (id)
+                context->collected[entry->index].id = id;
+        }
+    }
 }
 
 static void index_free(scan_context *context)
@@ -277,6 +397,18 @@ static void index_free(scan_context *context)
     context->unchanged = NULL;
     context->unchanged_count = 0;
     context->unchanged_capacity = 0;
+    free(context->adopted);
+    context->adopted = NULL;
+    context->adopted_count = 0;
+    context->adopted_capacity = 0;
+    for (size_t i = 0; i < context->pending_count; ++i) {
+        free(context->pending[i].relative);
+        free(context->pending[i].key);
+    }
+    free(context->pending);
+    context->pending = NULL;
+    context->pending_count = 0;
+    context->pending_capacity = 0;
 }
 
 static uint64_t hash_text(const char *text)
@@ -1585,6 +1717,25 @@ static void process_file(scan_context *context, const char *absolute,
     game_t game;
     game_init(&game);
     game.library_id = context->library_id;
+
+    /* Identity of the bytes: reuse the stored key when the file itself is
+       untouched, otherwise hash it once. */
+    char content_key[65] = {0};
+    game_index_entry *known = index_find(context, relative);
+    if (known && known->content_key && known->content_key[0] &&
+        known->mtime == (long long)info->st_mtime &&
+        known->size == (long long)info->st_size) {
+        snprintf(content_key, sizeof(content_key), "%s", known->content_key);
+    } else if (file_content_key(absolute, (long long)info->st_size,
+                                content_key) != 0) {
+        content_key[0] = '\0';
+    }
+    if (content_key[0]) {
+        game.content_key = strdup(content_key);
+        if (!known)
+            game.id = adopt_renamed(context, relative, content_key,
+                                    (long long)info->st_mtime, 1);
+    }
     game.platform = strdup(detected_platform ? detected_platform : "unknown");
     game.path = strdup(relative);
     game.filename = strdup(name);
@@ -1687,7 +1838,11 @@ static void process_file(scan_context *context, const char *absolute,
         context->collected = grown;
         context->collected_capacity = capacity;
     }
+    size_t placed = context->collected_count;
     context->collected[context->collected_count++] = game;
+    if (!game.id && game.content_key && !known)
+        remember_pending(context, placed, relative, game.content_key,
+                         (long long)info->st_mtime);
 }
 
 /* Timestamp of the directory's gamelist.xml, or zeroes when there is none. */
@@ -1928,6 +2083,7 @@ int scan_library(crom_db *database, long library_id, const char *root,
     const char *initial_platform = platform_slug_for_dir(base);
     scan_directory(&context, canonical, "", initial_platform, 0);
 
+    resolve_pending(&context);
     if (context.failed) {
         if (error && error_size)
             snprintf(error, error_size, "%s",
@@ -1950,10 +2106,23 @@ int scan_library(crom_db *database, long library_id, const char *root,
         index_free(&context);
         return -1;
     }
+    if (db_prepare_game_update(database, &context.update, error,
+                               error_size) != 0) {
+        db_abort_scan(database, context.statement);
+        scanned_games_free(&context);
+        table_free(&context.entries);
+        dir_cache_flush(&context);
+        index_free(&context);
+        return -1;
+    }
     for (size_t i = 0; i < context.collected_count; ++i) {
         const game_t *game = &context.collected[i];
-        if (db_write_game(context.statement, library_id, context.scan_id,
-                          game) != 0) {
+        int written = game->id
+            ? db_update_game_row(context.update, game->id, context.scan_id,
+                                 game)
+            : db_write_game(context.statement, library_id, context.scan_id,
+                            game);
+        if (written != 0) {
             if (error && error_size)
                 snprintf(error, error_size, "cannot index %s: %s", game->path,
                          sqlite3_errmsg(database->db));
@@ -1966,6 +2135,8 @@ int scan_library(crom_db *database, long library_id, const char *root,
         }
         ++context.games;
     }
+    sqlite3_finalize(context.update);
+    context.update = NULL;
     /* Keep the rows the walk skipped: marking them with the new scan id is
        what stops db_end_scan from deleting them. */
     if (db_touch_games(database, context.scan_id, context.unchanged,

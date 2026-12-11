@@ -8,7 +8,7 @@ XML_CFLAGS ?= $(shell pkg-config --cflags libxml-2.0 2>/dev/null)
 XML_LIBS ?= $(shell pkg-config --libs libxml-2.0 2>/dev/null || echo -lxml2)
 ZLIB_LIBS ?= -lz
 
-SRC = src/server.c src/db.c src/scan.c src/gamelist.c src/platforms.c src/json.c src/util.c src/zip.c
+SRC = src/server.c src/db.c src/scan.c src/gamelist.c src/platforms.c src/json.c src/util.c src/zip.c src/sha256.c
 
 .PHONY: all run test emulatorjs clean
 

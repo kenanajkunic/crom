@@ -106,6 +106,15 @@ Equivalent environment variables:
 - `CROM_ALLOW_REMOTE_WRITES=1` — allow writes from non-loopback clients
 - `CROM_WATCH_SECONDS=N` — watcher interval in seconds (`0` disables)
 
+### Theme
+
+crom has a dark and a light theme. It starts in whichever the operating
+system reports (`prefers-color-scheme`), and the sun/moon button in the top
+bar switches it. The choice is stored in `localStorage` under `crom.theme`
+and applies to both the library and play pages. Artwork overlays — the
+favourite star, play glyph and status dots — stay light on dark covers in
+both themes.
+
 ## Library layout
 
 A library is just a directory. crom walks it recursively and detects platforms

@@ -13,7 +13,12 @@ SRC = src/server.c src/db.c src/scan.c src/gamelist.c src/platforms.c src/json.c
 PREFIX ?= /usr/local
 DESTDIR ?=
 
-.PHONY: all run test emulatorjs install clean
+VERSION := $(shell grep CROM_VERSION src/crom.h | cut -d'"' -f2)
+DIST_OS ?= $(shell uname -s | tr '[:upper:]' '[:lower:]')
+DIST_ARCH ?= $(shell uname -m)
+DIST_NAME ?= crom-$(VERSION)-$(DIST_OS)-$(DIST_ARCH)
+
+.PHONY: all run test emulatorjs install dist clean
 
 all: build/crom
 
@@ -38,6 +43,20 @@ install: build/crom
 	install -d "$(DESTDIR)$(PREFIX)/share/crom/web"
 	cp -R web/. "$(DESTDIR)$(PREFIX)/share/crom/web/"
 	@printf 'installed to %s\n' "$(DESTDIR)$(PREFIX)"
+
+dist: build/crom
+	rm -rf "build/dist/$(DIST_NAME)"
+	mkdir -p "build/dist/$(DIST_NAME)"
+	install -m 0755 build/crom "build/dist/$(DIST_NAME)/crom"
+	cp -R web "build/dist/$(DIST_NAME)/web"
+	cp README.md CHANGELOG.md CONTRIBUTING.md LICENSE THIRD_PARTY_NOTICES.md \
+		"build/dist/$(DIST_NAME)/"
+	mkdir -p "build/dist/$(DIST_NAME)/docs" "build/dist/$(DIST_NAME)/packaging"
+	cp docs/*.md "build/dist/$(DIST_NAME)/docs/"
+	cp packaging/* "build/dist/$(DIST_NAME)/packaging/"
+	find "build/dist/$(DIST_NAME)" -name .DS_Store -delete
+	tar -C build/dist -czf "build/$(DIST_NAME).tar.gz" "$(DIST_NAME)"
+	@printf 'built %s\n' "build/$(DIST_NAME).tar.gz"
 
 clean:
 	rm -rf build

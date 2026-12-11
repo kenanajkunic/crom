@@ -1,4 +1,6 @@
 .git
+.github
 build
 *.plist
 .DS_Store
+web/emulatorjs

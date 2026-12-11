@@ -67,6 +67,22 @@ function el(tag, className, text) {
   return node;
 }
 
+/* Lazy, async-decoded image with an optional fade once it is ready. The fade
+   class is only added when asked, so small chrome images stay immediate. */
+function loadImage(image, src, options = {}) {
+  const { lazy = true, fade = false } = options;
+  if (lazy) image.loading = 'lazy';
+  image.decoding = 'async';
+  if (fade) {
+    image.classList.add('media-img');
+    image.addEventListener('load',
+      () => image.classList.add('is-loaded'), { once: true });
+  }
+  image.src = src;
+  if (fade && image.complete) image.classList.add('is-loaded');
+  return image;
+}
+
 function shortPlatform(slug) {
   if (!slug) return 'ROM';
   const known = SHORT_PLATFORM[slug];
@@ -172,9 +188,8 @@ function systemIcon(key) {
   const file = PLATFORM_ICON_FILES[key];
   if (!file) return svgSystemIcon(key);
   const image = el('img', 'platform-art');
-  image.src = `/icons/platforms/${file}`;
   image.alt = '';
-  image.loading = 'lazy';
+  loadImage(image, `/icons/platforms/${file}`);
   image.addEventListener('error', () => {
     image.replaceWith(svgSystemIcon(key));
   }, { once: true });
@@ -984,6 +999,7 @@ function filterParams(reset) {
 let gridRequest = 0;
 let gridController = null;
 let gridLoadingMore = false;
+let animateGridNext = false;
 
 async function loadGames(reset = true) {
   /* A fresh load wins; pagination waits for it and never runs twice. */
@@ -1015,6 +1031,7 @@ async function loadGames(reset = true) {
     renderNav();
   } catch (error) {
     if (error.name === 'AbortError' || request !== gridRequest) return;
+    animateGridNext = false;
     toast(error.message, 'error');
   } finally {
     if (request === gridRequest) {
@@ -1214,24 +1231,31 @@ function renderChips() {
 }
 
 function setFilters(patch) {
-  state.page = 'library';
-  Object.assign(state.filters, patch);
-  const sortSelect = $('#sort');
-  if (sortSelect && sortSelect.value !== state.filters.sort)
-    sortSelect.value = state.filters.sort;
-  const statusSelect = $('#status-filter');
-  if (statusSelect && statusSelect.value !== (state.filters.status || ''))
-    statusSelect.value = state.filters.status || '';
-  const platformSelect = $('#platform-filter');
-  if (platformSelect && platformSelect.value !== (state.filters.platform || ''))
-    platformSelect.value = state.filters.platform || '';
-  /* A filter change hides games; keeping hidden selections could apply bulk
-     actions to things the user cannot see. */
-  state.selected.clear();
-  if (state.selectMode) renderBulkBar();
-  renderNav();
-  renderChips();
-  loadGames(true);
+  const update = () => {
+    state.page = 'library';
+    Object.assign(state.filters, patch);
+    const sortSelect = $('#sort');
+    if (sortSelect && sortSelect.value !== state.filters.sort)
+      sortSelect.value = state.filters.sort;
+    const statusSelect = $('#status-filter');
+    if (statusSelect && statusSelect.value !== (state.filters.status || ''))
+      statusSelect.value = state.filters.status || '';
+    const platformSelect = $('#platform-filter');
+    if (platformSelect && platformSelect.value !== (state.filters.platform || ''))
+      platformSelect.value = state.filters.platform || '';
+    /* A filter change hides games; keeping hidden selections could apply bulk
+       actions to things the user cannot see. */
+    state.selected.clear();
+    if (state.selectMode) renderBulkBar();
+    renderNav();
+    renderChips();
+    loadGames(true);
+  };
+  /* A filter within the library only fades the grid; entering the library
+     from another view gets the short page fade. */
+  const entering = state.page !== 'library';
+  if (entering) animateGridNext = true;
+  update();
 }
 
 /* ---------- grid ---------- */
@@ -1241,9 +1265,8 @@ function placeholder(game) {
   const file = PLATFORM_ICON_FILES[game.platform];
   if (file) {
     const image = el('img', 'placeholder-art');
-    image.src = `/icons/platforms/${file}`;
     image.alt = '';
-    image.loading = 'lazy';
+    loadImage(image, `/icons/platforms/${file}`);
     box.append(image);
   } else {
     box.append(el('span', 'mono-mark', monogram(game)));
@@ -1256,9 +1279,8 @@ function artElement(game) {
   const art = el('div', 'art');
   if (game.art && game.art.box) {
     const img = el('img');
-    img.loading = 'lazy';
     img.alt = '';
-    img.src = artUrl(game, 'box');
+    loadImage(img, artUrl(game, 'box'), { fade: true });
     img.addEventListener('error', () => {
       img.remove();
       art.classList.add('empty');
@@ -1402,17 +1424,21 @@ function gameCard(game) {
 function renderGrid() {
   if (state.view === 'list') {
     renderList();
-    return;
+  } else {
+    const grid = $('#grid');
+    grid.className = 'grid';
+    grid.replaceChildren();
+    const fragment = document.createDocumentFragment();
+    for (const game of state.games) fragment.append(gameCard(game));
+    grid.append(fragment);
+    renderEmptyState();
+    renderLoadMore();
+    scheduleGridJustify();
   }
-  const grid = $('#grid');
-  grid.className = 'grid';
-  grid.replaceChildren();
-  const fragment = document.createDocumentFragment();
-  for (const game of state.games) fragment.append(gameCard(game));
-  grid.append(fragment);
-  renderEmptyState();
-  renderLoadMore();
-  scheduleGridJustify();
+  if (animateGridNext) {
+    animateGridNext = false;
+    animateView($('#grid'));
+  }
 }
 
 /* ---------- justified grid ---------- */
@@ -1699,22 +1725,38 @@ async function renderHome() {
   }
 }
 
+const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+/* A short fade-and-rise for the content that just replaced the previous
+   view. Re-adding the class restarts the animation; the top bar and page
+   chrome stay put. */
+function animateView(node) {
+  if (!node || motionQuery.matches) return;
+  node.classList.remove('view-enter');
+  void node.offsetWidth;
+  node.classList.add('view-enter');
+}
+
 function setPage(page) {
+  if (page !== 'library') animateGridNext = false;
   if (page === 'home') {
     state.filters.q = '';
     const input = $('#search-input');
     if (input) input.value = '';
     renderHome();
+    animateView($('#home'));
     window.scrollTo({ top: 0 });
     return;
   }
   if (page === 'platforms') {
     renderPlatformsPage();
+    animateView($('#platforms-page'));
     window.scrollTo({ top: 0 });
     return;
   }
   if (page === 'collections') {
     renderCollectionsPage();
+    animateView($('#collections-page'));
     window.scrollTo({ top: 0 });
     return;
   }
@@ -1734,6 +1776,7 @@ function setPage(page) {
       renderHead();
     }
     if (input) input.focus();
+    animateView($('#search-page'));
     window.scrollTo({ top: 0 });
     return;
   }
@@ -1741,6 +1784,7 @@ function setPage(page) {
   state.filters.q = '';
   enterLibrary();
   renderNav();
+  animateGridNext = true;
   loadGames(true);
 }
 
@@ -1764,9 +1808,8 @@ function renderList() {
     const cover = el('div', 'row-cover');
     if (game.art && game.art.box) {
       const img = el('img');
-      img.loading = 'lazy';
       img.alt = '';
-      img.src = artUrl(game, 'box');
+      loadImage(img, artUrl(game, 'box'), { fade: true });
       img.addEventListener('error', () => {
         img.remove();
         cover.classList.add('empty');

@@ -45,6 +45,19 @@ function el(tag, className, text) {
   return node;
 }
 
+/* Cover art fades in once decoded; the container already has the media
+   background, so there is no flash of a white box. */
+function mediaImage(src) {
+  const img = el('img');
+  img.decoding = 'async';
+  img.classList.add('media-img');
+  img.addEventListener('load',
+    () => img.classList.add('is-loaded'), { once: true });
+  img.src = src;
+  if (img.complete) img.classList.add('is-loaded');
+  return img;
+}
+
 function toast(message, type = '') {
   const node = el('div', `toast ${type}`.trim(), message);
   $('#toasts').append(node);
@@ -164,8 +177,8 @@ function renderHeader() {
   const cover = $('#side-cover');
   cover.replaceChildren();
   if (game.art && game.art.box) {
-    const img = el('img');
-    img.src = `/api/games/${game.id}/art?kind=box&v=${ART_CACHE_VERSION}`;
+    const img = mediaImage(
+      `/api/games/${game.id}/art?kind=box&v=${ART_CACHE_VERSION}`);
     img.alt = '';
     img.addEventListener('error', () => {
       img.remove();
@@ -219,8 +232,8 @@ function renderLobbyCover() {
   cover.replaceChildren();
   const game = status.game;
   if (game.art && game.art.box) {
-    const img = el('img');
-    img.src = `/api/games/${game.id}/art?kind=box&v=${ART_CACHE_VERSION}`;
+    const img = mediaImage(
+      `/api/games/${game.id}/art?kind=box&v=${ART_CACHE_VERSION}`);
     img.alt = '';
     img.addEventListener('error', () => {
       img.remove();

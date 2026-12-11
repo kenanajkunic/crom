@@ -1,10 +1,9 @@
 ### Platform icons
 
-The files in `platforms/` are renamed copies of icons from the RomM project's
-`frontend/assets/platforms` directory (https://github.com/rommapp/romm), which
-are distributed under the project's AGPL-3.0 license and the attributions listed
-below. crom renames each file to its own platform slug; the artwork itself is
-unchanged.
+The files in `platforms/` are renamed copies of icons from the rommapp/romm
+icon set (https://github.com/rommapp/romm/tree/main/frontend/assets/platforms),
+distributed under AGPL-3.0 with the attributions below. crom renames each file
+to its own platform slug; the artwork itself is unchanged.
 
 Many of the ICO files originate from the Libretro/RetroArch assets project and
 are licensed under CC BY 4.0:
@@ -14,7 +13,5 @@ https://creativecommons.org/licenses/by/4.0/
 `ps5.ico` was created by Zacksly and is licensed under CC BY 3.0:
 https://zacksly.itch.io
 
-The remaining SVG icons were contributed to RomM by its community. If you
-redistribute them, keep this notice with the files.
-
-The RomM Project
+The remaining SVG icons were contributed by the rommapp/romm community under
+AGPL-3.0. Keep this notice with the files.

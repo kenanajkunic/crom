@@ -139,6 +139,8 @@ int db_set_save_core(crom_db *database, long game_id, const char *kind,
 int db_library_game_count(crom_db *database, long library_id, long *count);
 int db_game_count(crom_db *database, long *count);
 int db_last_scan(crom_db *database, long long *when);
+int db_clear_dir_stamps(crom_db *database);
+int db_reset(crom_db *database, char *error, size_t error_size);
 
 /* A previously indexed file, used to skip unchanged files on a rescan. */
 typedef struct {

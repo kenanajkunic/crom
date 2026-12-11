@@ -949,6 +949,42 @@ if [ -n "$sort_lib" ]; then
     curl -fsS -X DELETE "$BASE/api/libraries/$sort_lib" >/dev/null
 fi
 
+printf '==> maintenance\n'
+curl -fsS -X POST "$BASE/api/games/1/user?favorite=1&notes=keep%20me" >/dev/null
+rebuilt=$(curl -fsS -X POST "$BASE/api/reset?target=index")
+check_contains "index rebuild ok" "$rebuilt" '"ok":true'
+check_contains "index rebuild reports games" "$rebuilt" '"games":'
+detail=$(curl -fsS "$BASE/api/games/1")
+check_contains "index rebuild keeps favorites" "$detail" '"favorite":true'
+check_contains "index rebuild keeps notes" "$detail" '"notes":"keep me"'
+
+mkdir -p "$TMP/state/crom/cache/romsets"
+printf 'ZIP' > "$TMP/state/crom/cache/romsets/stale.zip"
+check_status "cache reset accepted" 200 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$BASE/api/reset?target=cache")"
+if [ ! -e "$TMP/state/crom/cache/romsets/stale.zip" ]; then
+    ok "cache reset removes archives"
+else
+    bad "cache reset removes archives"
+fi
+
+before=$(curl -fsS "$BASE/api/games?limit=1" |
+    sed -n 's/.*"total":\([0-9][0-9]*\).*/\1/p')
+check_status "database reset accepted" 200 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$BASE/api/reset?target=db")"
+after=$(curl -fsS "$BASE/api/games?limit=1" |
+    sed -n 's/.*"total":\([0-9][0-9]*\).*/\1/p')
+check_status "database reset re-indexes every game" "$before" "$after"
+favorites=$(curl -fsS "$BASE/api/games?favorite=1")
+check_contains "database reset clears favorites" "$favorites" '"total":0'
+if [ ! -d "$TMP/state/crom/saves" ]; then
+    ok "database reset clears save files"
+else
+    bad "database reset clears save files"
+fi
+check_status "unknown reset target rejected" 400 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$BASE/api/reset?target=nope")"
+
 printf '==> static files\n'
 check_contains "scripts gzip when accepted" \
     "$(curl -sSI -H 'Accept-Encoding: gzip' "$BASE/app.js")" \

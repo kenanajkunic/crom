@@ -3465,6 +3465,74 @@ static enum MHD_Result api_remove_library(struct MHD_Connection *connection,
     return send_ok(connection);
 }
 
+/* Maintenance: rebuild the index, drop cached disc archives, or start over. */
+static enum MHD_Result api_reset(struct MHD_Connection *connection)
+{
+    const char *target = query_value(connection, "target");
+    if (!target || !*target)
+        return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                          "target is required");
+    char directory[CROM_PATH_MAX];
+    char error[512] = {0};
+    if (strcmp(target, "cache") == 0) {
+        if (make_path(database.state_dir, "cache", directory,
+                      sizeof(directory)) != 0)
+            return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                              "cannot locate the cache");
+        rm_rf(directory);
+        return send_ok(connection);
+    }
+    if (strcmp(target, "index") == 0) {
+        /* Forget the per-directory stamps so the next scan re-reads every
+           file. Game rows, ids and user data are untouched. */
+        pthread_mutex_lock(&scan_mutex);
+        int cleared = db_clear_dir_stamps(&database);
+        pthread_mutex_unlock(&scan_mutex);
+        if (cleared != 0)
+            return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                              "cannot reset the index");
+        long total = 0;
+        if (scan_libraries(0, 0, &total, NULL, NULL, error, sizeof(error),
+                           1) != 0)
+            return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                              error[0] ? error : "scan failed");
+        prune_orphans();
+        strbuf body;
+        sb_init(&body);
+        sb_printf(&body, "{\"ok\":true,\"games\":%ld}", total);
+        enum MHD_Result queued = send_json(connection, MHD_HTTP_OK, &body);
+        sb_free(&body);
+        return queued;
+    }
+    if (strcmp(target, "db") == 0) {
+        pthread_mutex_lock(&scan_mutex);
+        int reset = db_reset(&database, error, sizeof(error));
+        pthread_mutex_unlock(&scan_mutex);
+        if (reset != 0)
+            return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                              error[0] ? error : "cannot reset database");
+        /* Ids restart at 1, so old save folders must go with the rows. */
+        if (make_path(database.state_dir, "saves", directory,
+                      sizeof(directory)) == 0)
+            rm_rf(directory);
+        if (make_path(database.state_dir, "cache", directory,
+                      sizeof(directory)) == 0)
+            rm_rf(directory);
+        long total = 0;
+        if (scan_libraries(0, 0, &total, NULL, NULL, error, sizeof(error),
+                           1) != 0)
+            return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                              error[0] ? error : "scan failed");
+        strbuf body;
+        sb_init(&body);
+        sb_printf(&body, "{\"ok\":true,\"games\":%ld}", total);
+        enum MHD_Result queued = send_json(connection, MHD_HTTP_OK, &body);
+        sb_free(&body);
+        return queued;
+    }
+    return send_error(connection, MHD_HTTP_BAD_REQUEST, "unknown target");
+}
+
 static enum MHD_Result api_scan(struct MHD_Connection *connection)
 {
     long only = query_long(connection, "library", 0);
@@ -4302,6 +4370,8 @@ static enum MHD_Result route_post(struct MHD_Connection *connection,
                           "cross-origin writes are not allowed");
     if (strcmp(url, "/api/scan") == 0)
         return api_scan(connection);
+    if (strcmp(url, "/api/reset") == 0)
+        return api_reset(connection);
     if (strcmp(url, "/api/libraries") == 0)
         return api_add_library(connection);
     if (strcmp(url, "/api/remove-library") == 0) {

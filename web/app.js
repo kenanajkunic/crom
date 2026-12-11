@@ -3091,6 +3091,55 @@ async function openManage() {
   });
   sortRow.append(sortButton);
   body.append(sortRow);
+
+  const maintenance = el('div', 'section-title');
+  maintenance.append(document.createTextNode('Maintenance'));
+  body.append(maintenance);
+  const maintenanceRow = el('div', 'form-row');
+  maintenanceRow.append(el('label', '', 'Reset'));
+  const buttons = el('div', 'maintenance-actions');
+  const resetButton = (label, question, target, describe, danger) => {
+    const button = el('button', `btn tiny${danger ? ' danger' : ''}`, label);
+    button.type = 'button';
+    button.addEventListener('click', async () => {
+      if (!confirm(question)) return;
+      button.disabled = true;
+      try {
+        const result = await api(`/api/reset?target=${target}`, { method: 'POST' });
+        toast(describe(result), 'success');
+        libraries = await api('/api/libraries');
+        renderLibraries(libraries);
+        await refreshCounts();
+        await loadGames(true);
+      } catch (error) {
+        toast(error.message, 'error');
+      } finally {
+        button.disabled = false;
+      }
+    });
+    buttons.append(button);
+  };
+  resetButton(
+    'Rebuild index',
+    'Re-read every file in every library? Favorites, notes and saves are kept.',
+    'index',
+    (result) => `Index rebuilt — ${result.games.toLocaleString(UI_LOCALE)} games`,
+  );
+  resetButton(
+    'Clear cache',
+    'Delete cached multi-disc archives? They are rebuilt when needed.',
+    'cache',
+    () => 'Cache cleared',
+  );
+  resetButton(
+    'Reset database',
+    'Delete the entire index, favorites, notes, play time and save files, then rescan? ROMs and artwork stay on disk. This cannot be undone.',
+    'db',
+    (result) => `Database reset — ${result.games.toLocaleString(UI_LOCALE)} games indexed`,
+    true,
+  );
+  maintenanceRow.append(buttons);
+  body.append(maintenanceRow);
   body.append(el('div', 'divider'));
 
   const formTitle = el('div', 'section-title');

@@ -389,6 +389,9 @@ then writes a fresh file.
 | POST | `/api/games/<id>/metadata?title=...&platform=...&release_date=...` | update metadata and write `gamelist.xml` |
 | POST | `/api/upload?platform=gb&filename=x.gb&library=1&overwrite=1` | upload a ROM (raw body) |
 | POST | `/api/scan` | rescan libraries (`?library=<id>` for one); `?sort=1` also moves loose ROMs into their platform folders and reports `moved`/`skipped` |
+| POST | `/api/reset?target=index` | forget the per-directory stamps and re-read every file; ids, favorites, notes and saves are kept |
+| POST | `/api/reset?target=cache` | delete cached multi-disc archives (rebuilt on demand) |
+| POST | `/api/reset?target=db` | delete the index, user data and save files, then rescan; ROMs and artwork stay on disk |
 | GET/POST | `/api/libraries` | list libraries, or add one with `?name=...&path=...` |
 | DELETE | `/api/libraries/<id>` | remove a library |
 | POST | `/api/remove-library?id=<id>` | legacy remove endpoint |

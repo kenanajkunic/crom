@@ -2075,6 +2075,36 @@ int db_save_dir_stamps(crom_db *database, long library_id, long scan_id,
     return result;
 }
 
+int db_clear_dir_stamps(crom_db *database)
+{
+    return sqlite3_exec(database->db, "DELETE FROM dir_stamps", NULL, NULL,
+                        NULL) == SQLITE_OK ? 0 : -1;
+}
+
+/* Drop the whole catalogue and user data, keeping the configured libraries.
+   Game ids restart from 1, so the caller must clear the save directory too or
+   an old save folder could be inherited by a different game. */
+int db_reset(crom_db *database, char *error, size_t error_size)
+{
+    static const char *sql =
+        "BEGIN IMMEDIATE;"
+        "DELETE FROM games;"
+        "DELETE FROM dir_stamps;"
+        "UPDATE libraries SET scan_id=0,scanned_at=0;"
+        "COMMIT;";
+    char *message = NULL;
+    if (sqlite3_exec(database->db, sql, NULL, NULL, &message) != SQLITE_OK) {
+        if (error && error_size)
+            snprintf(error, error_size, "cannot reset database: %s",
+                     message ? message : sqlite3_errmsg(database->db));
+        sqlite3_free(message);
+        sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);
+        return -1;
+    }
+    sqlite3_free(message);
+    return 0;
+}
+
 int db_last_scan(crom_db *database, long long *when)
 {
     sqlite3_stmt *statement = NULL;

@@ -156,20 +156,29 @@ Saturn/Dreamcast boot markers are recognised too. Images that cannot be
 identified should live in a platform folder (for example `psp/`), where the
 folder name wins.
 
-Loose files can be tidied up: **Sort loose files** in the Libraries dialog, or
-`POST /api/scan?sort=1`, moves any ROM that sits outside a platform folder into
-the folder its platform calls for (`gb/`, `nes/`, …). Only single-file games
-are moved — a `.cue`/`.gdi`/`.m3u` set is left where it is. Artwork named after
-the ROM (`Game-boxart.png` and friends) moves with it.
+Loose files can be tidied up with **Manage libraries → Organize**. crom first
+shows a read-only plan — every move and everything it will leave in place —
+and only moves files after you confirm. Nothing is sorted automatically by a
+scan or by the watcher. The same plan is available over HTTP with
+`POST /api/scan?dry_run=1&library=<id>`, and
+`POST /api/scan?sort=1&library=<id>` performs it.
 
-A directory that also holds a `gamelist.xml` or a `media/` folder is sorted as
+Organize moves a game that sits outside a platform folder into the folder its
+platform calls for (`gb/`, `nes/`, …): single-file ROMs, flat `.cue`/`.gdi`/
+`.m3u` sets, and a self-contained game folder that holds a disc set move as
+one unit. A `.gdi` is treated as Dreamcast; a cue/bin set is identified by
+sniffing its disc image, so a set that cannot be identified is reported and
+left alone. Artwork named after the game (`Game-boxart.png` and friends) moves
+with it.
+
+A directory that also holds a `gamelist.xml` or a `media/` folder is handled as
 a unit: the metadata moves next to the ROMs so titles and covers keep
 resolving. That only happens when every ROM in the directory belongs to the
 same platform and the platform folder has no metadata of its own yet;
-otherwise nothing in that directory is moved. An existing file at the
-destination is never overwritten (it is reported as skipped), and a moved game
-keeps its id, saves and user data because its content fingerprint is
-unchanged.
+otherwise the directory is reported and left untouched. Existing destinations
+are never overwritten, unknown files and BIOS files are left in place, and a
+moved game keeps its id, saves and play time because its content fingerprint
+is unchanged.
 
 The upload dialog detects the platform from the file extension (`.gba`, `.nes`,
 `.sfc`, `.cso`, `.pbp`, `.p8.png`, and so on). For a bare `.iso`, `.bin` or
@@ -482,7 +491,7 @@ then writes a fresh file.
 | POST | `/api/games/<id>/metadata?title=...&platform=...&release_date=...` | update metadata and write `gamelist.xml` |
 | POST | `/api/upload?platform=gb&filename=x.gb&library=1&overwrite=1` | upload a ROM (raw body) |
 | GET | `/api/scan` | scan status: `running`, `games` found so far, `moved`/`skipped`, start and finish times, `error` when it failed |
-| POST | `/api/scan` | rescan libraries (`?library=<id>` for one); `?sort=1` also moves loose ROMs into their platform folders and reports `moved`/`skipped`; `?background=1` starts it in the background and returns `202` |
+| POST | `/api/scan` | rescan libraries (`?library=<id>` for one); `?sort=1` organizes loose games into their platform folders and reports `moved`/`skipped`; `?sort=1&dry_run=1&library=<id>` returns the plan without touching files; `?background=1` starts a scan in the background and returns `202` |
 | POST | `/api/reset?target=index` | forget the per-directory stamps and re-read every file; ids, favorites, notes and saves are kept; `?background=1` runs the rescan in the background |
 | POST | `/api/reset?target=cache` | delete cached multi-disc archives (rebuilt on demand) |
 | POST | `/api/reset?target=db` | delete the index, user data and save files, then rescan; ROMs and artwork stay on disk; `?background=1` for the rescan |

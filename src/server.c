@@ -966,14 +966,36 @@ static int scan_one_library(library_t *library, int sort,
                             size_t error_size)
 {
     pthread_mutex_lock(&scan_mutex);
+    long organized = 0;
+    long organize_skipped = 0;
+    if (sort) {
+        /* Organizing first keeps the preview and the real run on one code
+           path. The scan itself no longer moves anything. */
+        organize_plan_t plan;
+        if (organize_library(library->path, 0, &plan, &organized,
+                             &organize_skipped, error, error_size) != 0) {
+            organize_plan_free(&plan);
+            pthread_mutex_unlock(&scan_mutex);
+            return -1;
+        }
+        organize_plan_free(&plan);
+    }
     /* Scan on the dedicated connection so a failed scan cannot roll back a
        write happening on the request connection. */
     crom_db view = database;
     view.db = database.scan_db;
-    int result = scan_library(&view, library->id, library->path, sort,
-                              progress, games, moved, skipped, error,
+    long scan_moved = 0;
+    long scan_skipped = 0;
+    int result = scan_library(&view, library->id, library->path, 0, progress,
+                              games, &scan_moved, &scan_skipped, error,
                               error_size);
     pthread_mutex_unlock(&scan_mutex);
+    if (result == 0) {
+        if (moved)
+            *moved = organized;
+        if (skipped)
+            *skipped = organize_skipped;
+    }
     return result;
 }
 
@@ -3869,10 +3891,106 @@ static void stop_scan_job(void)
     }
 }
 
+/* The preview and the move result share one JSON shape so the web UI can
+   render a plan without a second endpoint. */
+static void append_organize_plan(strbuf *body, const organize_plan_t *plan)
+{
+    sb_puts(body, ",\"moves\":[");
+    for (size_t i = 0; i < plan->move_count; ++i) {
+        const organize_move_t *move = &plan->moves[i];
+        const char *from = "";
+        const char *to = "";
+        size_t files = 0;
+        for (size_t j = 0; j < move->pair_count; ++j) {
+            if (move->pairs[j].optional)
+                continue;
+            if (!*from) {
+                from = move->pairs[j].from;
+                to = move->pairs[j].to;
+            }
+            ++files;
+        }
+        if (i)
+            sb_putc(body, ',');
+        sb_puts(body, "{\"kind\":");
+        sb_json_string(body, move->kind ? move->kind : "file");
+        sb_puts(body, ",\"platform\":");
+        if (move->platform)
+            sb_json_string(body, move->platform);
+        else
+            sb_puts(body, "null");
+        sb_puts(body, ",\"from\":");
+        sb_json_string(body, from);
+        sb_puts(body, ",\"to\":");
+        sb_json_string(body, to);
+        sb_printf(body, ",\"files\":%zu}", files);
+    }
+    sb_puts(body, "],\"skips\":[");
+    for (size_t i = 0; i < plan->skip_count; ++i) {
+        if (i)
+            sb_putc(body, ',');
+        sb_puts(body, "{\"path\":");
+        sb_json_string(body, plan->skips[i].path);
+        sb_puts(body, ",\"reason\":");
+        sb_json_string(body, plan->skips[i].reason);
+        sb_putc(body, '}');
+    }
+    sb_putc(body, ']');
+}
+
 static enum MHD_Result api_scan(struct MHD_Connection *connection)
 {
     long only = query_long(connection, "library", 0);
     int sort = query_truthy(connection, "sort");
+    int dry_run = query_truthy(connection, "dry_run");
+    if (dry_run) {
+        if (only <= 0)
+            return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                              "choose a library to organize");
+        size_t count = 0;
+        library_t *snapshot = library_snapshot(&count);
+        if (count && !snapshot)
+            return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                              "out of memory");
+        library_t library;
+        int found = 0;
+        for (size_t i = 0; i < count; ++i) {
+            if (snapshot[i].id == only) {
+                library = snapshot[i];
+                found = 1;
+                break;
+            }
+        }
+        free(snapshot);
+        if (!found)
+            return send_error(connection, MHD_HTTP_NOT_FOUND,
+                              "library not found");
+        organize_plan_t plan;
+        organize_plan_init(&plan);
+        long moved = 0;
+        long skipped = 0;
+        char error[512] = {0};
+        pthread_mutex_lock(&scan_mutex);
+        int result = organize_library(library.path, 1, &plan, &moved, &skipped,
+                                      error, sizeof(error));
+        pthread_mutex_unlock(&scan_mutex);
+        if (result != 0) {
+            organize_plan_free(&plan);
+            return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                              error[0] ? error : "cannot organize the library");
+        }
+        strbuf body;
+        sb_init(&body);
+        sb_printf(&body,
+                  "{\"ok\":true,\"dryRun\":true,\"moved\":%ld,\"skipped\":%ld",
+                  moved, skipped);
+        append_organize_plan(&body, &plan);
+        sb_putc(&body, '}');
+        organize_plan_free(&plan);
+        enum MHD_Result queued = send_json(connection, MHD_HTTP_OK, &body);
+        sb_free(&body);
+        return queued;
+    }
     if (query_truthy(connection, "background"))
         return api_scan_start(connection, only, sort);
     long total = 0;

@@ -88,8 +88,10 @@ roms/
   extension, or from disc markers for bare `.iso`, `.bin` and `.img` files.
 - Keep a disc set together in one platform folder. The `.cue`, `.gdi` or
   `.m3u` is the game; its tracks are sidecars.
-- Loose files can be sorted automatically with **Manage libraries → Sort loose
-  files**. It moves only single-file games and never overwrites anything.
+- **Manage libraries → Organize** previews every move first, then tidies loose
+  games into platform folders. It handles single files, flat `.cue`/`.gdi`/
+  `.m3u` sets and self-contained game folders, never overwrites anything, and
+  leaves BIOS and unrecognised files where they are.
 
 The watcher notices files copied into the folder and rescans automatically.
 The **Rescan libraries** action forces a scan; it runs in the background and
@@ -204,7 +206,7 @@ sqlite3 ~/.local/state/crom/crom.db \
 ```
 
 Your ROM folder is separate. crom only writes there when you edit metadata,
-upload artwork or ROMs, or sort loose files.
+upload artwork or ROMs, or organize a library.
 
 To update, stop crom, replace the binary (or rebuild and `make install`) and
 start it again. The database is upgraded automatically; before a schema

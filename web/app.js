@@ -2226,6 +2226,7 @@ function openUpload() {
   const platformRow = el('div', 'form-row');
   platformRow.append(el('label', '', 'Platform'));
   const platformSelect = el('select');
+  platformSelect.setAttribute('aria-label', 'Platform');
   const options = state.platforms.slice().sort((a, b) => {
     if ((b.count > 0) - (a.count > 0)) return (b.count > 0) - (a.count > 0);
     return a.name.localeCompare(b.name);
@@ -2246,6 +2247,7 @@ function openUpload() {
     const libraryRow = el('div', 'form-row');
     libraryRow.append(el('label', '', 'Library'));
     librarySelect = el('select');
+    librarySelect.setAttribute('aria-label', 'Library');
     for (const library of state.libraries) {
       const option = el('option', '', `${library.name} — ${library.path}`);
       option.value = String(library.id);
@@ -2621,6 +2623,7 @@ function openMetadataEditor(game) {
   const consoleField = el('div', 'form-row');
   consoleField.append(el('label', '', 'Console'));
   const consoleSelect = el('select');
+  consoleSelect.setAttribute('aria-label', 'Console');
   const platformOptions = state.platforms.slice().sort((a, b) =>
     a.name.localeCompare(b.name));
   for (const platform of platformOptions) {
@@ -3120,6 +3123,130 @@ async function openMetadataQueue(games) {
   });
 }
 
+/* ---------- organize a library ---------- */
+
+const ORGANIZE_KINDS = { file: 'file', set: 'disc set', folder: 'folder', metadata: 'metadata' };
+
+async function organizeLibrary(library, button) {
+  button.disabled = true;
+  try {
+    const plan = await api(
+      `/api/scan?sort=1&dry_run=1&library=${encodeURIComponent(library.id)}`,
+      { method: 'POST' },
+    );
+    if (!plan.moved) {
+      const skipped = (plan.skips || []).length;
+      toast(
+        skipped
+          ? `Nothing to move · ${skipped.toLocaleString(UI_LOCALE)} left in place`
+          : 'Everything is already organized',
+        skipped ? 'error' : 'success',
+      );
+      return;
+    }
+    openOrganizePreview(library, plan);
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function openOrganizePreview(library, plan) {
+  const moves = plan.moves || [];
+  const skips = plan.skips || [];
+  const games = plan.moved || 0;
+  const modal = el('div', 'modal');
+  const head = el('div', 'modal-head');
+  const headText = el('div');
+  headText.append(el('h2', '', 'Organize library'));
+  const counts = [];
+  if (games)
+    counts.push(`${games.toLocaleString(UI_LOCALE)} ${games === 1 ? 'game' : 'games'} will move`);
+  if (skips.length)
+    counts.push(`${skips.length.toLocaleString(UI_LOCALE)} ${skips.length === 1 ? 'item stays' : 'items stay'} in place`);
+  headText.append(el('p', '', counts.length ? `${counts.join(' · ')}.` : 'Everything is already in place.'));
+  head.append(headText);
+  const close = el('button', 'icon-btn', '×');
+  close.type = 'button';
+  close.setAttribute('aria-label', 'Close');
+  close.addEventListener('click', () => {
+    closeModal();
+    openManage();
+  });
+  head.append(close);
+  modal.append(head);
+
+  const body = el('div', 'modal-body');
+  const addList = (title, items, render) => {
+    if (!items.length) return;
+    body.append(el('div', 'section-title', title));
+    const list = el('div', 'organize-list');
+    for (const item of items.slice(0, 50)) {
+      const row = el('div', 'organize-row');
+      row.append(el('span', 'organize-kind', render(item).kind));
+      const paths = el('div', 'organize-paths');
+      paths.append(el('span', 'organize-from', render(item).from));
+      if (render(item).to) paths.append(el('span', 'organize-to', render(item).to));
+      row.append(paths);
+      list.append(row);
+    }
+    body.append(list);
+    if (items.length > 50)
+      body.append(el('p', 'rating-note', `and ${(items.length - 50).toLocaleString(UI_LOCALE)} more…`));
+  };
+  addList('Moves', moves, (move) => ({
+    kind: ORGANIZE_KINDS[move.kind] || move.kind,
+    from: move.from,
+    to: `→ ${move.to}`,
+  }));
+  addList('Left in place', skips, (skip) => ({
+    kind: 'skip',
+    from: skip.path,
+    to: skip.reason,
+  }));
+  modal.append(body);
+
+  const foot = el('div', 'modal-foot');
+  const cancel = el('button', 'btn tiny', 'Cancel');
+  cancel.type = 'button';
+  cancel.addEventListener('click', () => {
+    closeModal();
+    openManage();
+  });
+  const confirmMove = el('button', 'btn tiny primary', 'Move files');
+  confirmMove.type = 'button';
+  confirmMove.addEventListener('click', async () => {
+    confirmMove.disabled = true;
+    cancel.disabled = true;
+    confirmMove.textContent = 'Moving…';
+    try {
+      const result = await api(`/api/scan?sort=1&library=${encodeURIComponent(library.id)}`, { method: 'POST' });
+      closeModal();
+      const moved = result.moved || 0;
+      const skipped = result.skipped || 0;
+      toast(
+        `Moved ${moved.toLocaleString(UI_LOCALE)} ${moved === 1 ? 'game' : 'games'} into platform folders` +
+          (skipped ? ` · ${skipped.toLocaleString(UI_LOCALE)} left in place` : ''),
+        'success',
+      );
+      await refreshCounts();
+      await loadGames(true);
+      openManage();
+    } catch (error) {
+      confirmMove.disabled = false;
+      cancel.disabled = false;
+      confirmMove.textContent = 'Move files';
+      toast(error.message, 'error');
+    }
+  });
+  foot.append(cancel);
+  foot.append(confirmMove);
+  modal.append(foot);
+
+  openModal(modal);
+}
+
 /* ---------- manage libraries ---------- */
 
 async function openManage(trigger) {
@@ -3130,7 +3257,7 @@ async function openManage(trigger) {
   const head = el('div', 'modal-head');
   const headText = el('div');
   headText.append(el('h2', '', 'Libraries'));
-  headText.append(el('p', '', 'Each library is a folder crom indexes. ROM files are only moved when you sort loose files.'));
+  headText.append(el('p', '', 'Each library is a folder crom indexes. ROM files are only moved when you organize a library.'));
   head.append(headText);
   const close = el('button', 'icon-btn', '×');
   close.type = 'button';
@@ -3155,6 +3282,10 @@ async function openManage(trigger) {
       main.append(el('small', '', library.path));
       row.append(main);
       row.append(el('span', 'lib-count', `${library.count} games`));
+      const organize = el('button', 'btn tiny', 'Organize');
+      organize.type = 'button';
+      organize.addEventListener('click', () => organizeLibrary(library, organize));
+      row.append(organize);
       const remove = el('button', 'btn tiny danger', 'Remove');
       remove.type = 'button';
       remove.addEventListener('click', async () => {
@@ -3174,36 +3305,6 @@ async function openManage(trigger) {
   }
   renderLibraries(libraries);
   body.append(list);
-
-  const sortRow = el('div', 'form-row');
-  sortRow.append(el('label', '', 'Tidy up'));
-  const sortButton = el('button', 'btn tiny', 'Sort loose files');
-  sortButton.type = 'button';
-  sortButton.addEventListener('click', async () => {
-    if (!confirm('Move ROMs that sit outside a platform folder into their platform folder, then rescan?'))
-      return;
-    sortButton.disabled = true;
-    try {
-      const result = await api('/api/scan?sort=1', { method: 'POST' });
-      const moved = result.moved || 0;
-      const skipped = result.skipped || 0;
-      toast(
-        `Moved ${moved.toLocaleString(UI_LOCALE)} ${moved === 1 ? 'file' : 'files'} into platform folders` +
-          (skipped ? ` · ${skipped} skipped` : ''),
-        'success',
-      );
-      libraries = await api('/api/libraries');
-      renderLibraries(libraries);
-      await refreshCounts();
-      await loadGames(true);
-    } catch (error) {
-      toast(error.message, 'error');
-    } finally {
-      sortButton.disabled = false;
-    }
-  });
-  sortRow.append(sortButton);
-  body.append(sortRow);
 
   const maintenance = el('div', 'section-title');
   maintenance.append(document.createTextNode('Maintenance'));
@@ -3329,6 +3430,7 @@ async function openManage(trigger) {
       const libRow = el('div', 'form-row');
       libRow.append(el('label', '', 'Library'));
       biosLibrarySelect = el('select');
+      biosLibrarySelect.setAttribute('aria-label', 'Library');
       for (const library of libraries) {
         const option = el('option', '', library.name);
         option.value = String(library.id);
@@ -3341,6 +3443,7 @@ async function openManage(trigger) {
     const platformRow = el('div', 'form-row');
     platformRow.append(el('label', '', 'System'));
     const biosPlatformSelect = el('select');
+    biosPlatformSelect.setAttribute('aria-label', 'System');
     platformRow.append(biosPlatformSelect);
     body.append(platformRow);
 

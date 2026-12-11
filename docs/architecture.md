@@ -26,7 +26,7 @@ it in production.
 | File | Responsibility |
 | --- | --- |
 | `src/server.c` | HTTP routing, auth, request parsing, media serving, uploads, library management, background scan job, directory watcher, shutdown |
-| `src/scan.c` | Library walk, platform detection, gamelist merge, artwork discovery, fingerprints, renames, loose-file sorting |
+| `src/scan.c` | Library walk, platform detection, gamelist merge, artwork discovery, fingerprints, renames, the library organizer |
 | `src/db.c` | Schema, migrations, SQLite queries, JSON serialisation of records |
 | `src/gamelist.c` | Reading and writing EmulationStation `gamelist.xml` |
 | `src/platforms.c` | Platform aliases, extensions, display names and EmulatorJS system IDs |
@@ -92,6 +92,18 @@ files every 20 ticks to catch in-place edits.
 
 `--watch` and the watcher thread only schedule scans; the HTTP endpoints and
 the startup scan call the same `scan_libraries` path.
+
+### Organizer
+
+Organizing is a separate, explicit step in `scan.c`. It walks a library
+outside any platform folder and builds a plan of file, disc-set, folder and
+metadata moves together with the paths it refuses to touch. The preview
+(`POST /api/scan?sort=1&dry_run=1&library=<id>`) serialises that plan without
+changing the filesystem; the real run builds the same plan and executes it
+before the normal scan indexes the new paths. Because a move keeps the file
+bytes, the scan adopts the existing row through its content fingerprint, so
+game ids, saves and user data survive. The organizer never runs during an
+automatic or background scan.
 
 ## Data model
 

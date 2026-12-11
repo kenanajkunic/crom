@@ -2433,6 +2433,868 @@ static void scan_directory(scan_context *context, const char *absolute,
     }
 }
 
+/* ---- library organizer ----------------------------------------------- */
+
+void organize_plan_init(organize_plan_t *plan)
+{
+    memset(plan, 0, sizeof(*plan));
+}
+
+static void organize_move_free(organize_move_t *move)
+{
+    for (size_t i = 0; i < move->pair_count; ++i) {
+        free(move->pairs[i].from);
+        free(move->pairs[i].to);
+    }
+    free(move->pairs);
+    free(move->kind);
+    free(move->platform);
+    memset(move, 0, sizeof(*move));
+}
+
+void organize_plan_free(organize_plan_t *plan)
+{
+    for (size_t i = 0; i < plan->move_count; ++i)
+        organize_move_free(&plan->moves[i]);
+    free(plan->moves);
+    for (size_t i = 0; i < plan->skip_count; ++i) {
+        free(plan->skips[i].path);
+        free(plan->skips[i].reason);
+    }
+    free(plan->skips);
+    memset(plan, 0, sizeof(*plan));
+}
+
+static organize_move_t *organize_plan_add_move(organize_plan_t *plan,
+                                               const char *kind,
+                                               const char *platform)
+{
+    if (plan->failed)
+        return NULL;
+    if (plan->move_count == plan->move_capacity) {
+        size_t capacity = plan->move_capacity ? plan->move_capacity * 2 : 8;
+        organize_move_t *grown =
+            realloc(plan->moves, capacity * sizeof(*grown));
+        if (!grown) {
+            plan->failed = 1;
+            return NULL;
+        }
+        plan->moves = grown;
+        plan->move_capacity = capacity;
+    }
+    organize_move_t *move = &plan->moves[plan->move_count++];
+    memset(move, 0, sizeof(*move));
+    move->kind = strdup(kind ? kind : "file");
+    if (!move->kind || (platform && !(move->platform = strdup(platform)))) {
+        plan->failed = 1;
+        return NULL;
+    }
+    return move;
+}
+
+static int organize_move_add_pair(organize_plan_t *plan, organize_move_t *move,
+                                  const char *from, const char *to,
+                                  int optional)
+{
+    if (plan->failed || !move)
+        return -1;
+    if (move->pair_count == move->pair_capacity) {
+        size_t capacity = move->pair_capacity ? move->pair_capacity * 2 : 4;
+        organize_pair_t *grown =
+            realloc(move->pairs, capacity * sizeof(*grown));
+        if (!grown) {
+            plan->failed = 1;
+            return -1;
+        }
+        move->pairs = grown;
+        move->pair_capacity = capacity;
+    }
+    organize_pair_t *pair = &move->pairs[move->pair_count];
+    pair->from = strdup(from);
+    pair->to = strdup(to);
+    pair->optional = optional;
+    if (!pair->from || !pair->to) {
+        free(pair->from);
+        free(pair->to);
+        pair->from = NULL;
+        pair->to = NULL;
+        plan->failed = 1;
+        return -1;
+    }
+    ++move->pair_count;
+    return 0;
+}
+
+static void organize_plan_add_skip(organize_plan_t *plan, const char *path,
+                                   const char *reason)
+{
+    if (plan->failed)
+        return;
+    if (plan->skip_count == plan->skip_capacity) {
+        size_t capacity = plan->skip_capacity ? plan->skip_capacity * 2 : 8;
+        organize_skip_t *grown =
+            realloc(plan->skips, capacity * sizeof(*grown));
+        if (!grown) {
+            plan->failed = 1;
+            return;
+        }
+        plan->skips = grown;
+        plan->skip_capacity = capacity;
+    }
+    organize_skip_t *skip = &plan->skips[plan->skip_count];
+    skip->path = strdup(path);
+    skip->reason = strdup(reason);
+    if (!skip->path || !skip->reason) {
+        free(skip->path);
+        free(skip->reason);
+        skip->path = NULL;
+        skip->reason = NULL;
+        plan->failed = 1;
+        return;
+    }
+    ++plan->skip_count;
+}
+
+typedef struct {
+    const char *root;
+    organize_plan_t *plan;
+    int dry_run;
+} organize_context;
+
+static int organize_relative(const char *dir, const char *name, char *out,
+                             size_t capacity)
+{
+    return relative_path(out, capacity, dir, name);
+}
+
+static int organize_absolute(const organize_context *context,
+                             const char *relative, char *out, size_t capacity)
+{
+    return make_path(context->root, relative, out, capacity);
+}
+
+static int organize_path_exists(const organize_context *context,
+                                const char *relative)
+{
+    char absolute[CROM_PATH_MAX];
+    if (organize_absolute(context, relative, absolute, sizeof(absolute)) != 0)
+        return 1;
+    return access(absolute, F_OK) == 0;
+}
+
+static int organize_target_planned(const organize_context *context,
+                                   const char *relative)
+{
+    for (size_t i = 0; i < context->plan->move_count; ++i) {
+        const organize_move_t *move = &context->plan->moves[i];
+        for (size_t j = 0; j < move->pair_count; ++j)
+            if (strcmp(move->pairs[j].to, relative) == 0)
+                return 1;
+    }
+    return 0;
+}
+
+static int organize_target_taken(const organize_context *context,
+                                 const char *relative)
+{
+    return organize_path_exists(context, relative) ||
+           organize_target_planned(context, relative);
+}
+
+static void organize_skip(organize_context *context, const char *relative,
+                          const char *reason)
+{
+    organize_plan_add_skip(context->plan,
+                           relative && *relative ? relative : ".", reason);
+}
+
+static void organize_plan_drop_last(organize_plan_t *plan)
+{
+    if (!plan->move_count)
+        return;
+    organize_move_free(&plan->moves[plan->move_count - 1]);
+    --plan->move_count;
+}
+
+/* Collect the files a cue, gdi or m3u descriptor needs. Members stay in the
+   same directory: a set that points into subdirectories is left alone because
+   flattening it into a platform folder would break the paths inside it. */
+static int organize_collect_set(const char *absolute_dir, const char *name,
+                                sidecar_list *list, int depth)
+{
+    if (depth > 4)
+        return 0;
+    const char *dot = strrchr(name, '.');
+    if (!dot)
+        return 0;
+    char path[CROM_PATH_MAX];
+    int written = snprintf(path, sizeof(path), "%s/%s", absolute_dir, name);
+    if (written < 0 || (size_t)written >= sizeof(path))
+        return -1;
+    char *text = read_small_text(path);
+    if (!text)
+        return -1;
+    sidecar_list parsed = {0};
+    if (strcasecmp(dot, ".cue") == 0)
+        collect_cue_sidecars(text, &parsed);
+    else if (strcasecmp(dot, ".gdi") == 0)
+        collect_gdi_sidecars(text, &parsed);
+    else if (strcasecmp(dot, ".m3u") == 0)
+        collect_m3u_sidecars(text, &parsed);
+    else {
+        free(text);
+        return 0;
+    }
+    free(text);
+
+    int result = 0;
+    for (size_t i = 0; i < parsed.count; ++i) {
+        const char *member = parsed.names[i];
+        if (strchr(member, '/') || strchr(member, '\\')) {
+            result = -2;
+            break;
+        }
+        char member_path[CROM_PATH_MAX];
+        if (snprintf(member_path, sizeof(member_path), "%s/%s", absolute_dir,
+                     member) >= (int)sizeof(member_path)) {
+            result = -2;
+            break;
+        }
+        struct stat info;
+        if (lstat(member_path, &info) != 0 || !S_ISREG(info.st_mode)) {
+            result = -3;
+            break;
+        }
+        const char *member_dot = strrchr(member, '.');
+        if (member_dot &&
+            (strcasecmp(member_dot, ".cue") == 0 ||
+             strcasecmp(member_dot, ".gdi") == 0 ||
+             strcasecmp(member_dot, ".m3u") == 0)) {
+            if (organize_collect_set(absolute_dir, member, list, depth + 1) != 0) {
+                result = -3;
+                break;
+            }
+        }
+        sidecar_add(list, member);
+    }
+    sidecar_free(&parsed);
+    return result;
+}
+
+/* cue/gdi/m3u are generic extensions, so the disc inside has to name the
+   console. A gdi is always a Dreamcast image. */
+static const char *organize_set_platform(const char *absolute_dir,
+                                         const sidecar_list *set)
+{
+    for (size_t i = 0; i < set->count; ++i) {
+        const char *name = set->names[i];
+        const char *dot = strrchr(name, '.');
+        if (!dot)
+            continue;
+        if (strcasecmp(dot, ".gdi") == 0)
+            return "dreamcast";
+        char extension[32];
+        snprintf(extension, sizeof(extension), "%s", dot);
+        for (char *p = extension; *p; ++p)
+            *p = (char)tolower((unsigned char)*p);
+        if (!is_disc_image(extension))
+            continue;
+        char path[CROM_PATH_MAX];
+        if (snprintf(path, sizeof(path), "%s/%s", absolute_dir, name) >=
+            (int)sizeof(path))
+            continue;
+        const char *platform = sniff_disc_platform(path);
+        if (platform)
+            return platform;
+    }
+    return NULL;
+}
+
+/* The platform shared by the recognisable games directly inside a directory.
+   A nested platform folder, a set we cannot identify, or two different
+   platforms make the answer NULL: the directory is then walked instead. */
+static const char *organize_directory_platform(const char *absolute,
+                                               struct dirent **entries,
+                                               int count, int require_set,
+                                               int allow_platform_dirs,
+                                               int *has_set)
+{
+    const char *found = NULL;
+    int sets = 0;
+    for (int i = 0; i < count; ++i) {
+        const char *name = entries[i]->d_name;
+        if (name[0] == '.')
+            continue;
+        char path[CROM_PATH_MAX];
+        if (snprintf(path, sizeof(path), "%s/%s", absolute, name) >=
+            (int)sizeof(path))
+            continue;
+        struct stat info;
+        if (lstat(path, &info) != 0)
+            continue;
+        if (S_ISDIR(info.st_mode)) {
+            if (platform_slug_for_dir(name) && !allow_platform_dirs)
+                return NULL;
+            continue;
+        }
+        if (!S_ISREG(info.st_mode))
+            continue;
+        const char *dot = strrchr(name, '.');
+        if (!dot)
+            continue;
+        char extension[32];
+        snprintf(extension, sizeof(extension), "%s", dot);
+        for (char *p = extension; *p; ++p)
+            *p = (char)tolower((unsigned char)*p);
+
+        const char *platform = NULL;
+        if (is_multi_file_extension(extension)) {
+            sidecar_list set = {0};
+            if (organize_collect_set(absolute, name, &set, 0) == 0 &&
+                set.count) {
+                platform = organize_set_platform(absolute, &set);
+                if (!platform) {
+                    sidecar_free(&set);
+                    return NULL;
+                }
+                ++sets;
+            }
+            sidecar_free(&set);
+        } else {
+            if (!platform_rom_extension(extension, 0) &&
+                !is_disc_image(extension))
+                continue;
+            platform = platform_slug_for_ext(extension);
+            if (!platform && is_disc_image(extension))
+                platform = sniff_disc_platform(path);
+            if (!platform)
+                continue;
+        }
+        if (!platform)
+            continue;
+        if (!found)
+            found = platform;
+        else if (strcmp(found, platform) != 0)
+            return NULL;
+    }
+    if (has_set)
+        *has_set = sets > 0;
+    if (require_set && !sets)
+        return NULL;
+    return found;
+}
+
+static void organize_add_art(organize_context *context,
+                             const char *source_dir, const char *target_dir,
+                             struct dirent **entries, int count,
+                             const char *stem, organize_move_t *move)
+{
+    for (int i = 0; i < count; ++i) {
+        const char *name = entries[i]->d_name;
+        if (!is_art_for(name, stem))
+            continue;
+        char from[CROM_PATH_MAX];
+        char to[CROM_PATH_MAX];
+        if (organize_relative(source_dir, name, from, sizeof(from)) != 0 ||
+            organize_relative(target_dir, name, to, sizeof(to)) != 0)
+            continue;
+        if (organize_target_taken(context, to))
+            continue;
+        if (organize_move_add_pair(context->plan, move, from, to, 1) != 0)
+            return;
+    }
+}
+
+/* Every file owned by a cue/gdi/m3u in this directory. Those files must not
+   be planned again on their own, or a bin track would move before its cue. */
+static void organize_build_managed(const char *absolute,
+                                   struct dirent **entries, int count,
+                                   sidecar_list *managed)
+{
+    for (int i = 0; i < count; ++i) {
+        const char *name = entries[i]->d_name;
+        const char *dot = strrchr(name, '.');
+        if (!dot)
+            continue;
+        if (strcasecmp(dot, ".cue") != 0 && strcasecmp(dot, ".gdi") != 0 &&
+            strcasecmp(dot, ".m3u") != 0)
+            continue;
+        /* Only the members, not the descriptor itself: the descriptor is
+           planned below, unless another set (an m3u) already owns it. */
+        organize_collect_set(absolute, name, managed, 0);
+    }
+}
+
+/* A cue is redundant when a CHD or an M3U of the same name exists. */
+static int organize_cue_redundant(const char *absolute_dir, const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    if (!dot || strcasecmp(dot, ".cue") != 0)
+        return 0;
+    char stem[CROM_PATH_MAX];
+    size_t length = (size_t)(dot - name);
+    if (length >= sizeof(stem))
+        return 0;
+    memcpy(stem, name, length);
+    stem[length] = '\0';
+    return has_sibling(absolute_dir, stem, ".chd") ||
+           has_sibling(absolute_dir, stem, ".m3u");
+}
+
+static void organize_plan_folder(organize_context *context,
+                                 const char *relative_dir, const char *name,
+                                 const char *platform)
+{
+    char from[CROM_PATH_MAX];
+    char to[CROM_PATH_MAX];
+    if (organize_relative(relative_dir, name, from, sizeof(from)) != 0 ||
+        organize_relative(platform, name, to, sizeof(to)) != 0)
+        return;
+    if (organize_target_taken(context, to)) {
+        organize_skip(context, from, "destination already exists");
+        return;
+    }
+    organize_move_t *move =
+        organize_plan_add_move(context->plan, "folder", platform);
+    if (!move)
+        return;
+    organize_move_add_pair(context->plan, move, from, to, 0);
+}
+
+static void organize_plan_file(organize_context *context,
+                               const char *absolute_dir,
+                               const char *relative_dir,
+                               struct dirent **entries, int count,
+                               const sidecar_list *managed, const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    if (!dot || dot == name)
+        return;
+    char extension[32];
+    snprintf(extension, sizeof(extension), "%s", dot);
+    for (char *p = extension; *p; ++p)
+        *p = (char)tolower((unsigned char)*p);
+
+    char relative[CROM_PATH_MAX];
+    if (organize_relative(relative_dir, name, relative, sizeof(relative)) != 0)
+        return;
+
+    /* Tracks and cue sheets owned by another descriptor move with it. */
+    if (sidecar_has(managed, name))
+        return;
+
+    char absolute[CROM_PATH_MAX];
+    if (snprintf(absolute, sizeof(absolute), "%s/%s", absolute_dir, name) >=
+        (int)sizeof(absolute))
+        return;
+
+    sidecar_list set = {0};
+    int is_set = is_multi_file_extension(extension);
+    const char *platform = NULL;
+    if (is_set) {
+        if (organize_cue_redundant(absolute_dir, name))
+            return;
+        sidecar_add(&set, name);
+        int collected = organize_collect_set(absolute_dir, name, &set, 0);
+        if (collected != 0) {
+            organize_skip(context, relative,
+                          collected == -2 ? "disc set uses subfolders"
+                                          : "a disc file is missing");
+            sidecar_free(&set);
+            return;
+        }
+        if (set.count < 2) {
+            organize_skip(context, relative, "no disc files found");
+            sidecar_free(&set);
+            return;
+        }
+        platform = organize_set_platform(absolute_dir, &set);
+        if (!platform) {
+            organize_skip(context, relative, "unrecognised system");
+            sidecar_free(&set);
+            return;
+        }
+    } else {
+        if (!platform_rom_extension(extension, 0) &&
+            !is_disc_image(extension))
+            return;
+        platform = platform_slug_for_ext(extension);
+        if (!platform && is_disc_image(extension))
+            platform = sniff_disc_platform(absolute);
+        if (!platform) {
+            organize_skip(context, relative, "unrecognised system");
+            return;
+        }
+    }
+
+    organize_move_t *move = organize_plan_add_move(
+        context->plan, is_set ? "set" : "file", platform);
+    if (!move) {
+        sidecar_free(&set);
+        return;
+    }
+
+    int conflict = 0;
+    char target[CROM_PATH_MAX];
+    if (is_set) {
+        for (size_t i = 0; i < set.count && !conflict; ++i) {
+            if (organize_relative(platform, set.names[i], target,
+                                  sizeof(target)) != 0 ||
+                organize_target_taken(context, target))
+                conflict = 1;
+        }
+    } else if (organize_relative(platform, name, target, sizeof(target)) != 0 ||
+               organize_target_taken(context, target)) {
+        conflict = 1;
+    }
+    if (conflict) {
+        organize_plan_drop_last(context->plan);
+        organize_skip(context, relative, "destination already exists");
+        sidecar_free(&set);
+        return;
+    }
+
+    if (is_set) {
+        for (size_t i = 0; i < set.count; ++i) {
+            char from[CROM_PATH_MAX];
+            char to[CROM_PATH_MAX];
+            if (organize_relative(relative_dir, set.names[i], from,
+                                  sizeof(from)) != 0 ||
+                organize_relative(platform, set.names[i], to,
+                                  sizeof(to)) != 0)
+                continue;
+            organize_move_add_pair(context->plan, move, from, to, 0);
+        }
+    } else {
+        char from[CROM_PATH_MAX];
+        char to[CROM_PATH_MAX];
+        if (organize_relative(relative_dir, name, from, sizeof(from)) != 0 ||
+            organize_relative(platform, name, to, sizeof(to)) != 0) {
+            organize_plan_drop_last(context->plan);
+            return;
+        }
+        organize_move_add_pair(context->plan, move, from, to, 0);
+    }
+
+    char stem[CROM_PATH_MAX];
+    size_t length = (size_t)(dot - name);
+    if (length < sizeof(stem)) {
+        memcpy(stem, name, length);
+        stem[length] = '\0';
+        organize_add_art(context, relative_dir, platform, entries, count, stem,
+                         move);
+    }
+    sidecar_free(&set);
+}
+
+static int organize_plan_metadata(organize_context *context,
+                                  const char *absolute, const char *relative,
+                                  const char *platform)
+{
+    int has_gamelist = directory_has_gamelist(absolute);
+    int has_media = directory_has_media(absolute);
+    if (!has_gamelist && !has_media)
+        return 1;
+
+    char gamelist_to[CROM_PATH_MAX];
+    char media_to[CROM_PATH_MAX];
+    if (has_gamelist &&
+        (organize_relative(platform, "gamelist.xml", gamelist_to,
+                           sizeof(gamelist_to)) != 0 ||
+         organize_target_taken(context, gamelist_to)))
+        return 0;
+    if (has_media &&
+        (organize_relative(platform, "media", media_to, sizeof(media_to)) != 0 ||
+         organize_target_taken(context, media_to)))
+        return 0;
+
+    organize_move_t *move =
+        organize_plan_add_move(context->plan, "metadata", platform);
+    if (!move)
+        return 0;
+    if (has_gamelist) {
+        char from[CROM_PATH_MAX];
+        if (organize_relative(relative, "gamelist.xml", from, sizeof(from)) == 0)
+            organize_move_add_pair(context->plan, move, from, gamelist_to, 0);
+    }
+    if (has_media) {
+        char from[CROM_PATH_MAX];
+        if (organize_relative(relative, "media", from, sizeof(from)) == 0)
+            organize_move_add_pair(context->plan, move, from, media_to, 0);
+    }
+    return 1;
+}
+
+/* A directory that holds a disc set we cannot move safely is left alone as
+   a whole: moving its tracks on their own would break the set. */
+static int organize_directory_blocks(organize_context *context,
+                                     const char *absolute,
+                                     struct dirent **entries, int count,
+                                     const char *relative)
+{
+    for (int i = 0; i < count; ++i) {
+        const char *name = entries[i]->d_name;
+        const char *dot = strrchr(name, '.');
+        if (!dot || (strcasecmp(dot, ".cue") != 0 &&
+                     strcasecmp(dot, ".gdi") != 0 &&
+                     strcasecmp(dot, ".m3u") != 0))
+            continue;
+        if (organize_cue_redundant(absolute, name))
+            continue;
+        sidecar_list set = {0};
+        int result = organize_collect_set(absolute, name, &set, 0);
+        sidecar_free(&set);
+        if (result == 0)
+            continue;
+        char path[CROM_PATH_MAX];
+        if (organize_relative(relative, name, path, sizeof(path)) != 0)
+            snprintf(path, sizeof(path), "%s", name);
+        organize_skip(context, path,
+                      result == -2 ? "disc set uses subfolders"
+                                   : "a disc file is missing");
+        return 1;
+    }
+    return 0;
+}
+
+static void organize_directory(organize_context *context, const char *absolute,
+                               const char *relative, int depth)
+{
+    if (depth > 32 || context->plan->failed)
+        return;
+    struct dirent **entries = NULL;
+    int count = scandir(absolute, &entries, NULL, alphasort);
+    if (count < 0)
+        return;
+
+    if (organize_directory_blocks(context, absolute, entries, count,
+                                  relative)) {
+        for (int i = 0; i < count; ++i)
+            free(entries[i]);
+        free(entries);
+        return;
+    }
+
+    int has_metadata =
+        directory_has_gamelist(absolute) || directory_has_media(absolute);
+    if (has_metadata) {
+        int has_set = 0;
+        const char *platform = organize_directory_platform(
+            absolute, entries, count, 0, 1, &has_set);
+        if (!platform ||
+            !organize_plan_metadata(context, absolute, relative, platform)) {
+            organize_skip(context, relative,
+                          "cannot move its gamelist or media safely");
+            for (int i = 0; i < count; ++i)
+                free(entries[i]);
+            free(entries);
+            return;
+        }
+    }
+
+    sidecar_list managed = {0};
+    organize_build_managed(absolute, entries, count, &managed);
+
+    for (int i = 0; i < count && !context->plan->failed; ++i) {
+        const char *name = entries[i]->d_name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 ||
+            name[0] == '.')
+            continue;
+        char child_absolute[CROM_PATH_MAX];
+        if (snprintf(child_absolute, sizeof(child_absolute), "%s/%s", absolute,
+                     name) >= (int)sizeof(child_absolute))
+            continue;
+        struct stat info;
+        if (lstat(child_absolute, &info) != 0)
+            continue;
+        if (S_ISDIR(info.st_mode)) {
+            if (platform_slug_for_dir(name) || skip_directory(name))
+                continue;
+            char child_relative[CROM_PATH_MAX];
+            if (organize_relative(relative, name, child_relative,
+                                  sizeof(child_relative)) != 0)
+                continue;
+            if (!has_metadata) {
+                struct dirent **child_entries = NULL;
+                int child_count =
+                    scandir(child_absolute, &child_entries, NULL, alphasort);
+                if (child_count >= 0) {
+                    int has_set = 0;
+                    const char *platform = organize_directory_platform(
+                        child_absolute, child_entries, child_count, 1, 0,
+                        &has_set);
+                    for (int j = 0; j < child_count; ++j)
+                        free(child_entries[j]);
+                    free(child_entries);
+                    if (platform && has_set) {
+                        organize_plan_folder(context, relative, name, platform);
+                        continue;
+                    }
+                }
+            }
+            organize_directory(context, child_absolute, child_relative,
+                               depth + 1);
+        } else if (S_ISREG(info.st_mode)) {
+            organize_plan_file(context, absolute, relative, entries, count,
+                               &managed, name);
+        }
+    }
+
+    sidecar_free(&managed);
+    for (int i = 0; i < count; ++i)
+        free(entries[i]);
+    free(entries);
+}
+
+/* mkdir -p the parent of a target, so the platform folder exists. */
+static int organize_prepare_target(const organize_context *context,
+                                   const char *relative, char *error,
+                                   size_t error_size)
+{
+    char absolute[CROM_PATH_MAX];
+    if (organize_absolute(context, relative, absolute, sizeof(absolute)) != 0)
+        return -1;
+    char *slash = strrchr(absolute, '/');
+    if (!slash)
+        return 0;
+    *slash = '\0';
+    return mkdir_p(absolute, error, error_size);
+}
+
+static int organize_execute_move(organize_context *context,
+                                 organize_move_t *move, char *error,
+                                 size_t error_size)
+{
+    for (size_t i = 0; i < move->pair_count; ++i) {
+        organize_pair_t *pair = &move->pairs[i];
+        if (pair->optional)
+            continue;
+        char from[CROM_PATH_MAX];
+        char to[CROM_PATH_MAX];
+        if (organize_absolute(context, pair->from, from, sizeof(from)) != 0 ||
+            organize_absolute(context, pair->to, to, sizeof(to)) != 0) {
+            snprintf(error, error_size, "path is too long");
+            goto rollback;
+        }
+        if (organize_prepare_target(context, pair->to, error, error_size) != 0)
+            goto rollback;
+        /* Never overwrite a file that appeared after the plan was built. */
+        if (access(to, F_OK) == 0) {
+            snprintf(error, error_size, "%s already exists", pair->to);
+            goto rollback;
+        }
+        if (rename(from, to) != 0) {
+            snprintf(error, error_size, "cannot move %s: %s", pair->from,
+                     strerror(errno));
+            goto rollback;
+        }
+        pair->applied = 1;
+    }
+    /* Artwork is a bonus: a missing cover must never undo a moved game. */
+    for (size_t i = 0; i < move->pair_count; ++i) {
+        organize_pair_t *pair = &move->pairs[i];
+        if (!pair->optional)
+            continue;
+        char from[CROM_PATH_MAX];
+        char to[CROM_PATH_MAX];
+        if (organize_absolute(context, pair->from, from, sizeof(from)) != 0 ||
+            organize_absolute(context, pair->to, to, sizeof(to)) != 0)
+            continue;
+        if (organize_prepare_target(context, pair->to, error, error_size) != 0)
+            continue;
+        if (access(to, F_OK) == 0)
+            continue;
+        if (rename(from, to) == 0)
+            pair->applied = 1;
+    }
+    move->applied = 1;
+    return 0;
+
+rollback:
+    for (size_t i = 0; i < move->pair_count; ++i) {
+        organize_pair_t *pair = &move->pairs[i];
+        if (!pair->applied)
+            continue;
+        char from[CROM_PATH_MAX];
+        char to[CROM_PATH_MAX];
+        if (organize_absolute(context, pair->from, from, sizeof(from)) != 0 ||
+            organize_absolute(context, pair->to, to, sizeof(to)) != 0)
+            continue;
+        rename(to, from);
+        pair->applied = 0;
+    }
+    return -1;
+}
+
+int organize_library(const char *root, int dry_run, organize_plan_t *plan,
+                     long *moved, long *skipped, char *error,
+                     size_t error_size)
+{
+    organize_plan_init(plan);
+    char canonical[CROM_PATH_MAX];
+    if (!realpath(root, canonical)) {
+        if (error && error_size)
+            snprintf(error, error_size, "cannot access %s: %s", root,
+                     strerror(errno));
+        return -1;
+    }
+    struct stat info;
+    if (stat(canonical, &info) != 0 || !S_ISDIR(info.st_mode)) {
+        if (error && error_size)
+            snprintf(error, error_size, "not a directory: %s", root);
+        return -1;
+    }
+
+    /* A library can point straight at a platform folder. Its games are
+       already in place, so there is nothing to organize. */
+    const char *base = strrchr(canonical, '/');
+    base = base ? base + 1 : canonical;
+    if (platform_slug_for_dir(base)) {
+        if (moved)
+            *moved = 0;
+        if (skipped)
+            *skipped = 0;
+        return 0;
+    }
+
+    organize_context context;
+    memset(&context, 0, sizeof(context));
+    context.root = canonical;
+    context.plan = plan;
+    context.dry_run = dry_run;
+
+    organize_directory(&context, canonical, "", 0);
+    if (plan->failed) {
+        if (error && error_size)
+            snprintf(error, error_size, "out of memory");
+        return -1;
+    }
+
+    long count = 0;
+    for (size_t i = 0; i < plan->move_count; ++i) {
+        organize_move_t *move = &plan->moves[i];
+        if (!dry_run) {
+            char message[512] = {0};
+            if (organize_execute_move(&context, move, message,
+                                      sizeof(message)) != 0) {
+                organize_plan_add_skip(plan,
+                                       move->pair_count ? move->pairs[0].from
+                                                        : ".",
+                                       message[0] ? message : "cannot move");
+                continue;
+            }
+        }
+        if (strcmp(move->kind, "metadata") != 0)
+            ++count;
+    }
+
+    if (moved)
+        *moved = count;
+    if (skipped)
+        *skipped = (long)plan->skip_count;
+    return 0;
+}
+
 int scan_library(crom_db *database, long library_id, const char *root,
                  int sort, const scan_progress *progress, long *games,
                  long *moved, long *skipped, char *error, size_t error_size)

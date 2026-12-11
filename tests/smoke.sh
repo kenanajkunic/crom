@@ -987,6 +987,112 @@ if [ -n "$sort2_lib" ]; then
     curl -fsS -X DELETE "$BASE/api/libraries/$sort2_lib" >/dev/null
 fi
 
+printf '==> organizing preview\n'
+mkdir -p "$TMP/org/roms/Downloads" "$TMP/org/roms/gb" "$TMP/org/roms/bios/psx"
+printf 'GBORG' > "$TMP/org/roms/Downloads/Preview.gb"
+printf 'UNKNOWN' > "$TMP/org/roms/Downloads/Readme.xyz"
+printf 'BIOS' > "$TMP/org/roms/bios/psx/scph5501.bin"
+curl -fsS -X POST \
+    "$BASE/api/libraries?name=Organize&path=$TMP/org/roms" >/dev/null
+org_lib=$(curl -fsS "$BASE/api/libraries" |
+    sed -n 's/.*"id":\([0-9][0-9]*\),"name":"Organize".*/\1/p' | head -n 1)
+org_id=$(curl -fsS "$BASE/api/games?q=Preview" |
+    sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p' | head -n 1)
+printf 'SAVE' | curl -fsS -X POST --data-binary @- \
+    "$BASE/api/games/$org_id/saves?kind=save&filename=p.srm" >/dev/null
+preview=$(curl -fsS -X POST \
+    "$BASE/api/scan?sort=1&dry_run=1&library=$org_lib")
+check_contains "preview reports dry run" "$preview" '"dryRun":true'
+check_contains "preview reports planned moves" "$preview" '"moved":1'
+check_contains "preview lists the move" "$preview" \
+    '"from":"Downloads/Preview.gb","to":"gb/Preview.gb"'
+if [ -f "$TMP/org/roms/Downloads/Preview.gb" ] &&
+   [ ! -e "$TMP/org/roms/gb/Preview.gb" ]; then
+    ok "preview leaves files in place"
+else
+    bad "preview leaves files in place"
+fi
+organized=$(curl -fsS -X POST "$BASE/api/scan?sort=1&library=$org_lib")
+check_contains "organize moves the game" "$organized" '"moved":1'
+if [ -f "$TMP/org/roms/gb/Preview.gb" ] &&
+   [ -f "$TMP/org/roms/Downloads/Readme.xyz" ] &&
+   [ -f "$TMP/org/roms/bios/psx/scph5501.bin" ]; then
+    ok "unknown files and BIOS stay in place"
+else
+    bad "unknown files and BIOS stay in place"
+fi
+detail=$(curl -fsS "$BASE/api/games/$org_id")
+check_contains "organize keeps the game id" "$detail" "\"id\":$org_id"
+check_contains "organize keeps the save" "$detail" '"saveCount":1'
+repeat=$(curl -fsS -X POST "$BASE/api/scan?sort=1&library=$org_lib")
+check_contains "organize is a no-op the second time" "$repeat" '"moved":0,"skipped":0'
+if [ -n "$org_lib" ]; then
+    curl -fsS -X DELETE "$BASE/api/libraries/$org_lib" >/dev/null
+fi
+
+printf '==> organizing multi-file sets\n'
+mkdir -p "$TMP/sets/roms/psx" "$TMP/sets/roms/Games/Crash"
+printf 'SYSTEM.CNFDATA' > "$TMP/sets/roms/Sonic.bin"
+printf 'PNGDATA' > "$TMP/sets/roms/Sonic.png"
+cat > "$TMP/sets/roms/Sonic.cue" <<'CUE'
+FILE "Sonic.bin" BINARY
+  TRACK 01 MODE2/2352
+CUE
+printf 'SYSTEM.CNFDATA' > "$TMP/sets/roms/Games/Crash/Crash.bin"
+cat > "$TMP/sets/roms/Games/Crash/Crash.cue" <<'CUE'
+FILE "Crash.bin" BINARY
+  TRACK 01 MODE2/2352
+CUE
+curl -fsS -X POST \
+    "$BASE/api/libraries?name=Sets&path=$TMP/sets/roms" >/dev/null
+sets_lib=$(curl -fsS "$BASE/api/libraries" |
+    sed -n 's/.*"id":\([0-9][0-9]*\),"name":"Sets".*/\1/p' | head -n 1)
+organized=$(curl -fsS -X POST "$BASE/api/scan?sort=1&library=$sets_lib")
+check_contains "sets report two moves" "$organized" '"moved":2'
+if [ -f "$TMP/sets/roms/psx/Sonic.cue" ] &&
+   [ -f "$TMP/sets/roms/psx/Sonic.bin" ] &&
+   [ -f "$TMP/sets/roms/psx/Sonic.png" ] &&
+   [ ! -e "$TMP/sets/roms/Sonic.cue" ]; then
+    ok "cue set moves flat with its artwork"
+else
+    bad "cue set moves flat with its artwork"
+    find "$TMP/sets/roms" -type f
+fi
+if [ -f "$TMP/sets/roms/psx/Crash/Crash.cue" ] &&
+   [ -f "$TMP/sets/roms/psx/Crash/Crash.bin" ] &&
+   [ ! -e "$TMP/sets/roms/Games/Crash/Crash.cue" ]; then
+    ok "self-contained game folder moves as a unit"
+else
+    bad "self-contained game folder moves as a unit"
+    find "$TMP/sets/roms" -type f
+fi
+sets=$(curl -fsS "$BASE/api/games?library=$sets_lib")
+check_contains "moved sets stay indexed" "$sets" '"path":"psx/Sonic.cue"'
+if [ -n "$sets_lib" ]; then
+    curl -fsS -X DELETE "$BASE/api/libraries/$sets_lib" >/dev/null
+fi
+
+printf '==> organizing a platform-root library\n'
+mkdir -p "$TMP/rootplat/roms/gb"
+printf 'GBROOT' > "$TMP/rootplat/roms/gb/Root.gb"
+curl -fsS -X POST \
+    "$BASE/api/libraries?name=RootPlat&path=$TMP/rootplat/roms/gb" >/dev/null
+rootplat_lib=$(curl -fsS "$BASE/api/libraries" |
+    sed -n 's/.*"id":\([0-9][0-9]*\),"name":"RootPlat".*/\1/p' | head -n 1)
+organized=$(curl -fsS -X POST \
+    "$BASE/api/scan?sort=1&library=$rootplat_lib")
+check_contains "platform-root library stays put" "$organized" \
+    '"moved":0,"skipped":0'
+if [ -f "$TMP/rootplat/roms/gb/Root.gb" ] &&
+   [ ! -e "$TMP/rootplat/roms/gb/gb/Root.gb" ]; then
+    ok "platform-root library is not nested again"
+else
+    bad "platform-root library is not nested again"
+fi
+if [ -n "$rootplat_lib" ]; then
+    curl -fsS -X DELETE "$BASE/api/libraries/$rootplat_lib" >/dev/null
+fi
+
 printf '==> maintenance\n'
 curl -fsS -X POST "$BASE/api/games/1/user?favorite=1&notes=keep%20me" >/dev/null
 rebuilt=$(curl -fsS -X POST "$BASE/api/reset?target=index")

@@ -13,7 +13,7 @@ upgrades. The [README](../README.md) documents the individual options and the
 - Back up the state directory before upgrades.
 - Decide whether the ROM folder should be writable. Browsing, downloads and
   play only need read access; metadata editing, artwork/ROM uploads and
-  **Sort loose files** write into the library.
+  **Organize** need write access.
 
 ## Run as a systemd service
 
@@ -139,7 +139,7 @@ works for browsing, downloads, artwork and saves.
 
 The image runs as root, which matters in two ways:
 
-- With `./roms:/roms:ro`, metadata edits, uploads and sorting fail with a
+- With `./roms:/roms:ro`, metadata edits, uploads and organizing fail with a
   permission error. That is the safe default for a library you manage on the
   host.
 - To edit and upload from crom, mount the folder read-write and make sure the
@@ -284,7 +284,7 @@ duration.
 
 | Path | Read | Write |
 | --- | --- | --- |
-| ROM library | required | only for metadata/artwork/ROM uploads and sorting |
+| ROM library | required | only for metadata/artwork/ROM uploads and organizing |
 | `$XDG_STATE_HOME/crom` | required | required (database, saves, cache, BIOS) |
 | `$XDG_CONFIG_HOME/crom` | required | required (library list) |
 | `bios/` inside a library or the state directory | required | only when uploading BIOS |

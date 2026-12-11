@@ -8,7 +8,19 @@ a manual step.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- Library organizer with a per-library preview. It moves loose single-file
+  games, flat `.cue`/`.gdi`/`.m3u` sets and self-contained game folders into
+  platform folders, carries `gamelist.xml`/`media` along, reports conflicts and
+  unidentifiable files, and keeps game ids, saves and play time. The plan is
+  also available from `POST /api/scan?sort=1&dry_run=1&library=<id>`.
+
+### Changed
+
+- Organizing is always explicit: scans and the watcher never move files, and
+  the old global **Sort loose files** action is now an **Organize** action on
+  each library.
 
 ## [0.1.0] - 2026-12-11
 

@@ -208,6 +208,50 @@ int scan_library(crom_db *database, long library_id, const char *root,
                  int sort, const scan_progress *progress, long *games,
                  long *moved, long *skipped, char *error, size_t error_size);
 int scan_library_signature(const char *root, unsigned long long *signature);
+
+/* ---- library organizer ----------------------------------------------- */
+
+/* One file move. A move can carry several pairs: a cue/gdi/m3u set moves as
+   one unit, and artwork is an optional pair that must not fail the game. */
+typedef struct {
+    char *from;      /* relative to the library root */
+    char *to;        /* relative to the library root */
+    int optional;
+    int applied;     /* set by the executor; used to roll a move back */
+} organize_pair_t;
+
+typedef struct {
+    char *kind;      /* "file", "set", "folder" or "metadata" */
+    char *platform;  /* NULL for metadata moves */
+    organize_pair_t *pairs;
+    size_t pair_count;
+    size_t pair_capacity;
+    int applied;
+} organize_move_t;
+
+typedef struct {
+    char *path;
+    char *reason;
+} organize_skip_t;
+
+typedef struct {
+    organize_move_t *moves;
+    size_t move_count;
+    size_t move_capacity;
+    organize_skip_t *skips;
+    size_t skip_count;
+    size_t skip_capacity;
+    int failed;
+} organize_plan_t;
+
+void organize_plan_init(organize_plan_t *plan);
+void organize_plan_free(organize_plan_t *plan);
+
+/* Walk one library and either report or perform the moves that put loose
+   games into their platform folder. `dry_run` never touches the filesystem. */
+int organize_library(const char *root, int dry_run, organize_plan_t *plan,
+                     long *moved, long *skipped, char *error,
+                     size_t error_size);
 int scan_skip_directory(const char *name);
 char *metadata_sort_title(const char *title);
 int metadata_year_from_date(const char *text);

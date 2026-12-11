@@ -19,6 +19,6 @@ jobs:
           apt-get install -y --no-install-recommends \
             build-essential pkg-config libmicrohttpd-dev libsqlite3-dev \
             libxml2-dev zlib1g-dev ca-certificates git curl diffutils
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Test
         run: make test

@@ -393,8 +393,7 @@ static int sort_file(scan_context *context, const char *absolute,
                              directory, entry->d_name) >=
                         (int)sizeof(art_target))
                     continue;
-                if (access(art_target, F_OK) != 0)
-                    rename(art_source, art_target);
+                move_no_clobber(art_source, art_target, 0);
             }
             closedir(dir);
         }
@@ -2243,22 +2242,18 @@ static void move_directory_metadata(scan_context *context, const char *absolute,
         return;
     char source[CROM_PATH_MAX];
     char target[CROM_PATH_MAX];
-    if (has_gamelist) {
-        if (snprintf(source, sizeof(source), "%s/gamelist.xml", absolute) <
-                (int)sizeof(source) &&
-            snprintf(target, sizeof(target), "%s/gamelist.xml", destination) <
-                (int)sizeof(target) &&
-            access(target, F_OK) != 0)
-            rename(source, target);
-    }
-    if (has_media) {
-        if (snprintf(source, sizeof(source), "%s/media", absolute) <
-                (int)sizeof(source) &&
-            snprintf(target, sizeof(target), "%s/media", destination) <
-                (int)sizeof(target) &&
-            access(target, F_OK) != 0)
-            rename(source, target);
-    }
+    if (has_gamelist &&
+        snprintf(source, sizeof(source), "%s/gamelist.xml", absolute) <
+            (int)sizeof(source) &&
+        snprintf(target, sizeof(target), "%s/gamelist.xml", destination) <
+            (int)sizeof(target))
+        move_no_clobber(source, target, 0);
+    if (has_media &&
+        snprintf(source, sizeof(source), "%s/media", absolute) <
+            (int)sizeof(source) &&
+        snprintf(target, sizeof(target), "%s/media", destination) <
+            (int)sizeof(target))
+        move_no_clobber(source, target, 1);
 }
 
 static int scan_cancelled(scan_context *context)
@@ -2494,7 +2489,7 @@ static organize_move_t *organize_plan_add_move(organize_plan_t *plan,
 
 static int organize_move_add_pair(organize_plan_t *plan, organize_move_t *move,
                                   const char *from, const char *to,
-                                  int optional)
+                                  int optional, int directory)
 {
     if (plan->failed || !move)
         return -1;
@@ -2513,6 +2508,7 @@ static int organize_move_add_pair(organize_plan_t *plan, organize_move_t *move,
     pair->from = strdup(from);
     pair->to = strdup(to);
     pair->optional = optional;
+    pair->directory = directory;
     if (!pair->from || !pair->to) {
         free(pair->from);
         free(pair->to);
@@ -2800,7 +2796,7 @@ static void organize_add_art(organize_context *context,
             continue;
         if (organize_target_taken(context, to))
             continue;
-        if (organize_move_add_pair(context->plan, move, from, to, 1) != 0)
+        if (organize_move_add_pair(context->plan, move, from, to, 1, 0) != 0)
             return;
     }
 }
@@ -2858,7 +2854,7 @@ static void organize_plan_folder(organize_context *context,
         organize_plan_add_move(context->plan, "folder", platform);
     if (!move)
         return;
-    organize_move_add_pair(context->plan, move, from, to, 0);
+    organize_move_add_pair(context->plan, move, from, to, 0, 1);
 }
 
 static void organize_plan_file(organize_context *context,
@@ -2963,7 +2959,7 @@ static void organize_plan_file(organize_context *context,
                 organize_relative(platform, set.names[i], to,
                                   sizeof(to)) != 0)
                 continue;
-            organize_move_add_pair(context->plan, move, from, to, 0);
+            organize_move_add_pair(context->plan, move, from, to, 0, 0);
         }
     } else {
         char from[CROM_PATH_MAX];
@@ -2973,7 +2969,7 @@ static void organize_plan_file(organize_context *context,
             organize_plan_drop_last(context->plan);
             return;
         }
-        organize_move_add_pair(context->plan, move, from, to, 0);
+        organize_move_add_pair(context->plan, move, from, to, 0, 0);
     }
 
     char stem[CROM_PATH_MAX];
@@ -3015,12 +3011,12 @@ static int organize_plan_metadata(organize_context *context,
     if (has_gamelist) {
         char from[CROM_PATH_MAX];
         if (organize_relative(relative, "gamelist.xml", from, sizeof(from)) == 0)
-            organize_move_add_pair(context->plan, move, from, gamelist_to, 0);
+            organize_move_add_pair(context->plan, move, from, gamelist_to, 0, 0);
     }
     if (has_media) {
         char from[CROM_PATH_MAX];
         if (organize_relative(relative, "media", from, sizeof(from)) == 0)
-            organize_move_add_pair(context->plan, move, from, media_to, 0);
+            organize_move_add_pair(context->plan, move, from, media_to, 0, 1);
     }
     return 1;
 }
@@ -3179,13 +3175,13 @@ static int organize_execute_move(organize_context *context,
         if (organize_prepare_target(context, pair->to, error, error_size) != 0)
             goto rollback;
         /* Never overwrite a file that appeared after the plan was built. */
-        if (access(to, F_OK) == 0) {
-            snprintf(error, error_size, "%s already exists", pair->to);
-            goto rollback;
-        }
-        if (rename(from, to) != 0) {
-            snprintf(error, error_size, "cannot move %s: %s", pair->from,
-                     strerror(errno));
+        int moved = move_no_clobber(from, to, pair->directory);
+        if (moved != 0) {
+            if (moved > 0)
+                snprintf(error, error_size, "%s already exists", pair->to);
+            else
+                snprintf(error, error_size, "cannot move %s: %s", pair->from,
+                         strerror(errno));
             goto rollback;
         }
         pair->applied = 1;
@@ -3202,9 +3198,7 @@ static int organize_execute_move(organize_context *context,
             continue;
         if (organize_prepare_target(context, pair->to, error, error_size) != 0)
             continue;
-        if (access(to, F_OK) == 0)
-            continue;
-        if (rename(from, to) == 0)
+        if (move_no_clobber(from, to, pair->directory) == 0)
             pair->applied = 1;
     }
     move->applied = 1;

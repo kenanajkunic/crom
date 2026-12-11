@@ -217,6 +217,7 @@ typedef struct {
     char *from;      /* relative to the library root */
     char *to;        /* relative to the library root */
     int optional;
+    int directory;   /* the pair moves a folder rather than a file */
     int applied;     /* set by the executor; used to roll a move back */
 } organize_pair_t;
 
@@ -301,6 +302,7 @@ int make_path(const char *base, const char *relative, char *out,
 int path_within(const char *root, const char *candidate);
 int mkdir_p(const char *path, char *error, size_t error_size);
 int rm_rf(const char *path);
+int move_no_clobber(const char *source, const char *target, int directory);
 int file_content_key(const char *path, long long size, char out[65]);
 char *read_file(const char *path, size_t *size);
 int write_file_atomic(const char *path, const char *data, size_t size);

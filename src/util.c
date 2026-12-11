@@ -1,3 +1,10 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
+
 #include "crom.h"
 
 #include <ctype.h>
@@ -10,6 +17,9 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 int make_path(const char *base, const char *relative, char *out, size_t capacity)
 {
@@ -32,35 +42,98 @@ int path_within(const char *root, const char *candidate)
     return 0;
 }
 
-/* Delete a file or directory tree. Symlinks are removed, never followed, so
-   this cannot be used to escape the tree being cleaned. */
-int rm_rf(const char *path)
+#if !defined(RENAME_NOREPLACE)
+#define RENAME_NOREPLACE 1
+#endif
+
+/* Move source to target without replacing an existing target. Returns 0 when
+   the rename happened, 1 when target already exists, and -1 on error. The
+   destination name is claimed atomically, so a file that appears between the
+   plan and the move is never overwritten. */
+int move_no_clobber(const char *source, const char *target, int directory)
 {
-    struct stat info;
-    if (lstat(path, &info) != 0)
-        return errno == ENOENT ? 0 : -1;
-    if (!S_ISDIR(info.st_mode))
-        return unlink(path) == 0 ? 0 : -1;
-    DIR *directory = opendir(path);
-    if (!directory)
+#if defined(__linux__) && defined(SYS_renameat2)
+    if (syscall(SYS_renameat2, AT_FDCWD, source, AT_FDCWD, target,
+                RENAME_NOREPLACE) == 0)
+        return 0;
+    if (errno == EEXIST)
+        return 1;
+    if (errno != ENOSYS && errno != EINVAL)
         return -1;
+#elif defined(__APPLE__)
+    if (renamex_np(source, target, RENAME_EXCL) == 0)
+        return 0;
+    if (errno == EEXIST)
+        return 1;
+    if (errno != ENOTSUP && errno != EINVAL)
+        return -1;
+#endif
+    /* Legacy systems without a no-replace rename: reserve the name first,
+       then let rename replace the empty reservation. */
+    if (directory) {
+        if (mkdir(target, 0755) != 0)
+            return errno == EEXIST ? 1 : -1;
+        if (rename(source, target) == 0)
+            return 0;
+        int saved = errno;
+        rmdir(target);
+        errno = saved;
+        return -1;
+    }
+    if (link(source, target) != 0)
+        return errno == EEXIST ? 1 : -1;
+    if (unlink(source) == 0)
+        return 0;
+    int saved = errno;
+    unlink(target);
+    errno = saved;
+    return -1;
+}
+
+/* Delete a file or directory tree below an open parent directory. Deciding
+   what an entry is and unlinking it are separate operations, and the file may
+   change in between; failures are therefore retried as the other kind. The
+   descriptor-relative calls keep every lookup inside the tree being cleaned,
+   and symlinks are removed, never followed. */
+static int rm_rf_at(int parent, const char *name)
+{
+    if (unlinkat(parent, name, 0) == 0 || errno == ENOENT)
+        return 0;
+    if (errno != EISDIR && errno != EPERM)
+        return -1;
+    int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0) {
+        if (errno == ENOENT)
+            return 0;
+        if (errno == ENOTDIR || errno == ELOOP)
+            return unlinkat(parent, name, 0) == 0 || errno == ENOENT ? 0 : -1;
+        return -1;
+    }
+    DIR *directory = fdopendir(fd);
+    if (!directory) {
+        close(fd);
+        return -1;
+    }
     int result = 0;
     struct dirent *entry;
     while ((entry = readdir(directory)) != NULL) {
         if (strcmp(entry->d_name, ".") == 0 ||
             strcmp(entry->d_name, "..") == 0)
             continue;
-        char child[CROM_PATH_MAX];
-        int written = snprintf(child, sizeof(child), "%s/%s", path,
-                               entry->d_name);
-        if (written < 0 || (size_t)written >= sizeof(child) ||
-            rm_rf(child) != 0)
+        if (rm_rf_at(dirfd(directory), entry->d_name) != 0)
             result = -1;
     }
     closedir(directory);
-    if (rmdir(path) != 0 && errno != ENOENT)
+    if (unlinkat(parent, name, AT_REMOVEDIR) != 0 && errno != ENOENT)
         result = -1;
     return result;
+}
+
+/* Delete a file or directory tree. Symlinks are removed, never followed, so
+   this cannot be used to escape the tree being cleaned. */
+int rm_rf(const char *path)
+{
+    return rm_rf_at(AT_FDCWD, path);
 }
 
 /* Identity of a ROM's content, used to keep a game's row (and with it its

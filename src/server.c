@@ -3049,6 +3049,35 @@ static int files_equal(const char *left, const char *right)
     return equal;
 }
 
+/* Compare an already-open file with a path. Reading through the descriptor
+   keeps the comparison and the copy that follows on the same file even if the
+   path is replaced in between. */
+static int fd_matches_file(int input, const char *path)
+{
+    int other = open(path, O_RDONLY);
+    if (other < 0)
+        return 0;
+    unsigned char left[65536];
+    unsigned char right[65536];
+    int equal = 1;
+    for (;;) {
+        ssize_t left_read = read(input, left, sizeof(left));
+        ssize_t right_read = read(other, right, sizeof(right));
+        if (left_read != right_read || left_read < 0) {
+            equal = 0;
+            break;
+        }
+        if (left_read == 0)
+            break;
+        if (memcmp(left, right, (size_t)left_read) != 0) {
+            equal = 0;
+            break;
+        }
+    }
+    close(other);
+    return equal;
+}
+
 static int copy_file(const char *source, const char *destination)
 {
     int input = open(source, O_RDONLY);
@@ -3285,11 +3314,18 @@ static enum MHD_Result api_restore_save(struct MHD_Connection *connection,
     if (written < 0 || (size_t)written >= sizeof(source))
         return send_error(connection, MHD_HTTP_BAD_REQUEST,
                           "invalid save version");
-    struct stat info;
-    if (stat(source, &info) != 0 || !S_ISREG(info.st_mode))
+    int input = open(source, O_RDONLY);
+    if (input < 0)
         return send_error(connection, MHD_HTTP_NOT_FOUND,
                           "save version not found");
-    if (access(save_file, F_OK) == 0 && files_equal(source, save_file)) {
+    struct stat info;
+    if (fstat(input, &info) != 0 || !S_ISREG(info.st_mode)) {
+        close(input);
+        return send_error(connection, MHD_HTTP_NOT_FOUND,
+                          "save version not found");
+    }
+    if (fd_matches_file(input, save_file)) {
+        close(input);
         return send_ok(connection);
     }
     char backup_error[256] = {0};
@@ -3304,12 +3340,13 @@ static enum MHD_Result api_restore_save(struct MHD_Connection *connection,
     if (written < 0 || (size_t)written >= sizeof(temporary))
         return send_error(connection, MHD_HTTP_BAD_REQUEST, "path too long");
     int fd = mkstemp(temporary);
-    if (fd < 0)
+    if (fd < 0) {
+        close(input);
         return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                           "cannot create save file");
+    }
     fchmod(fd, 0644);
-    int input = open(source, O_RDONLY);
-    int failed = input < 0;
+    int failed = lseek(input, 0, SEEK_SET) < 0;
     if (!failed) {
         unsigned char buffer[65536];
         ssize_t amount;
@@ -3329,8 +3366,9 @@ static enum MHD_Result api_restore_save(struct MHD_Connection *connection,
         }
         if (amount < 0)
             failed = 1;
-        close(input);
     }
+    if (close(input) != 0)
+        failed = 1;
     if (close(fd) != 0)
         failed = 1;
     if (failed || rename(temporary, save_file) != 0) {
@@ -5095,13 +5133,20 @@ static int read_password_file(const char *path, char *out, size_t capacity)
     FILE *file = fopen(path, "r");
     if (!file)
         return -1;
-    size_t used = fread(out, 1, capacity - 1, file);
+    char buffer[256];
+    size_t limit = capacity ? capacity - 1 : 0;
+    if (limit > sizeof(buffer) - 1)
+        limit = sizeof(buffer) - 1;
+    size_t used = fread(buffer, 1, limit, file);
     fclose(file);
-    while (used && (out[used - 1] == '\n' || out[used - 1] == '\r' ||
-                    out[used - 1] == ' ' || out[used - 1] == '\t'))
+    while (used && (buffer[used - 1] == '\n' || buffer[used - 1] == '\r' ||
+                    buffer[used - 1] == ' ' || buffer[used - 1] == '\t'))
         --used;
-    out[used] = '\0';
-    return used ? 0 : -1;
+    buffer[used] = '\0';
+    if (!used)
+        return -1;
+    memcpy(out, buffer, used + 1);
+    return 0;
 }
 
 /* Where the binary lives, so an installed layout can find its assets. */

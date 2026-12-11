@@ -284,26 +284,16 @@ static int is_multi_file_extension(const char *extension)
            strcmp(extension, ".m3u") == 0;
 }
 
-static int directory_has_media(const char *absolute_file)
+static int directory_has_media(const char *absolute_dir)
 {
-    char dir[CROM_PATH_MAX];
-    int written = snprintf(dir, sizeof(dir), "%s", absolute_file);
-    if (written < 0 || (size_t)written >= sizeof(dir))
-        return 0;
-    char *slash = strrchr(dir, '/');
-    if (!slash)
-        return 0;
-    *slash = '\0';
-    written = snprintf(slash, (size_t)(sizeof(dir) - (size_t)(slash - dir)),
-                       "/media");
-    if (written < 0)
+    char path[CROM_PATH_MAX];
+    if (snprintf(path, sizeof(path), "%s/media", absolute_dir) >=
+        (int)sizeof(path))
         return 0;
     struct stat info;
-    return stat(dir, &info) == 0 && S_ISDIR(info.st_mode);
+    return stat(path, &info) == 0 && S_ISDIR(info.st_mode);
 }
 
-/* Artwork that belongs to a ROM: the same stem followed by "-something.ext",
-   or by an image extension directly. */
 static int is_art_for(const char *name, const char *stem)
 {
     size_t stem_length = strlen(stem);
@@ -718,12 +708,58 @@ static char *normalise_separators(const char *value)
     return copy;
 }
 
+/* Resolve a path that does not exist yet. A gamelist entry is read while its
+   ROM is still being moved into place, so realpath() would drop the entry. */
+static int lexical_relative(const char *root, const char *candidate,
+                            char *out, size_t capacity)
+{
+    size_t root_length = strlen(root);
+    if (strncmp(candidate, root, root_length) != 0)
+        return -1;
+    const char *rest = candidate + root_length;
+    if (*rest != '/' && *rest != '\0')
+        return -1;
+    char buffer[CROM_PATH_MAX];
+    size_t used = 0;
+    const char *at = rest;
+    while (*at) {
+        while (*at == '/')
+            ++at;
+        if (!*at)
+            break;
+        const char *start = at;
+        while (*at && *at != '/')
+            ++at;
+        size_t length = (size_t)(at - start);
+        if (length == 1 && start[0] == '.')
+            continue;
+        if (length == 2 && start[0] == '.' && start[1] == '.') {
+            while (used && buffer[used - 1] != '/')
+                --used;
+            if (used)
+                --used;
+            continue;
+        }
+        if (used + length + 2 > sizeof(buffer))
+            return -1;
+        if (used)
+            buffer[used++] = '/';
+        memcpy(buffer + used, start, length);
+        used += length;
+    }
+    buffer[used] = '\0';
+    if (!used)
+        return -1;
+    int written = snprintf(out, capacity, "%s", buffer);
+    return written >= 0 && (size_t)written < capacity ? 0 : -1;
+}
+
 static int resolved_relative(const char *root, const char *candidate,
                              char *out, size_t capacity)
 {
     char resolved[CROM_PATH_MAX];
     if (!realpath(candidate, resolved))
-        return -1;
+        return lexical_relative(root, candidate, out, capacity);
     if (!path_within(root, resolved))
         return -1;
     const char *relative = resolved + strlen(root);
@@ -1831,7 +1867,8 @@ static long long disc_data_size(const char *absolute_dir, const char *name)
 
 static void process_file(scan_context *context, const char *absolute,
                          const char *relative_dir, const char *name,
-                         const char *platform, const struct stat *info)
+                         const char *platform, const struct stat *info,
+                         int allow_sort)
 {
     if (context->failed)
         return;
@@ -1881,9 +1918,8 @@ static void process_file(scan_context *context, const char *absolute,
        by a cue/gdi/m3u, or a directory that carries media, are left alone. */
     const char *content_path = absolute;
     char moved_absolute[CROM_PATH_MAX];
-    if (context->sort && !platform && detected_platform &&
+    if (context->sort && allow_sort && !platform && detected_platform &&
         !is_multi_file_extension(extension) &&
-        !directory_has_media(absolute) &&
         sort_file(context, absolute, name, stem, detected_platform, relative,
                   sizeof(relative), moved_absolute,
                   sizeof(moved_absolute)) == 0)
@@ -2098,6 +2134,128 @@ static int relative_path(char *out, size_t capacity, const char *dir,
     return written > 0 && (size_t)written < capacity ? 0 : -1;
 }
 
+static int directory_has_gamelist(const char *absolute_dir)
+{
+    char path[CROM_PATH_MAX];
+    int written = snprintf(path, sizeof(path), "%s/gamelist.xml", absolute_dir);
+    if (written < 0 || (size_t)written >= sizeof(path))
+        return 0;
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISREG(info.st_mode);
+}
+
+/* The platform every ROM directly in this directory belongs to, or NULL when
+   the directory mixes platforms or holds something we cannot safely move
+   (a multi-file set, an unknown extension, a nested folder that a gamelist
+   might reference). */
+static const char *single_platform_for_dir(scan_context *context,
+                                           const char *absolute,
+                                           struct dirent **entries, int count,
+                                           sidecar_list *sidecars)
+{
+    const char *found = NULL;
+    for (int i = 0; i < count; ++i) {
+        const char *name = entries[i]->d_name;
+        if (name[0] == '.' || strcmp(name, ".") == 0 ||
+            strcmp(name, "..") == 0)
+            continue;
+        if (sidecar_has(sidecars, name))
+            continue;
+        char path[CROM_PATH_MAX];
+        if (snprintf(path, sizeof(path), "%s/%s", absolute, name) >=
+            (int)sizeof(path))
+            return NULL;
+        struct stat info;
+        if (lstat(path, &info) != 0)
+            continue;
+        if (S_ISDIR(info.st_mode)) {
+            if (!platform_slug_for_dir(name) && !skip_directory(name))
+                return NULL;
+            continue;
+        }
+        if (!S_ISREG(info.st_mode))
+            continue;
+        const char *dot = strrchr(name, '.');
+        if (!dot || dot == name)
+            continue;
+        char extension[32];
+        snprintf(extension, sizeof(extension), "%s", dot);
+        for (char *p = extension; *p; ++p)
+            *p = (char)tolower((unsigned char)*p);
+        if (!platform_rom_extension(extension, 0) && !is_disc_image(extension))
+            continue;
+        if (is_multi_file_extension(extension))
+            return NULL;
+        const char *slug = platform_slug_for_ext(extension);
+        if (!slug)
+            return NULL;
+        if (!found)
+            found = slug;
+        else if (strcmp(found, slug) != 0)
+            return NULL;
+    }
+    (void)context;
+    return found;
+}
+
+/* A gamelist or media folder can move with the ROMs only when the platform
+   folder does not already have one of its own. */
+static int metadata_destination_free(scan_context *context, const char *platform,
+                                     int has_gamelist, int has_media)
+{
+    char destination[CROM_PATH_MAX];
+    if (make_path(context->root, platform, destination, sizeof(destination)) != 0)
+        return 0;
+    if (has_gamelist) {
+        char path[CROM_PATH_MAX];
+        if (snprintf(path, sizeof(path), "%s/gamelist.xml", destination) >=
+            (int)sizeof(path))
+            return 0;
+        if (access(path, F_OK) == 0)
+            return 0;
+    }
+    if (has_media) {
+        char path[CROM_PATH_MAX];
+        if (snprintf(path, sizeof(path), "%s/media", destination) >=
+            (int)sizeof(path))
+            return 0;
+        if (access(path, F_OK) == 0)
+            return 0;
+    }
+    return 1;
+}
+
+/* Move the directory's metadata next to the ROMs so titles, descriptions and
+   artwork keep resolving after the files are sorted. */
+static void move_directory_metadata(scan_context *context, const char *absolute,
+                                    const char *platform, int has_gamelist,
+                                    int has_media)
+{
+    char destination[CROM_PATH_MAX];
+    if (make_path(context->root, platform, destination, sizeof(destination)) != 0)
+        return;
+    if (mkdir_p(destination, NULL, 0) != 0)
+        return;
+    char source[CROM_PATH_MAX];
+    char target[CROM_PATH_MAX];
+    if (has_gamelist) {
+        if (snprintf(source, sizeof(source), "%s/gamelist.xml", absolute) <
+                (int)sizeof(source) &&
+            snprintf(target, sizeof(target), "%s/gamelist.xml", destination) <
+                (int)sizeof(target) &&
+            access(target, F_OK) != 0)
+            rename(source, target);
+    }
+    if (has_media) {
+        if (snprintf(source, sizeof(source), "%s/media", absolute) <
+                (int)sizeof(source) &&
+            snprintf(target, sizeof(target), "%s/media", destination) <
+                (int)sizeof(target) &&
+            access(target, F_OK) != 0)
+            rename(source, target);
+    }
+}
+
 static void scan_directory(scan_context *context, const char *absolute,
                            const char *relative, const char *platform,
                            int depth)
@@ -2131,6 +2289,35 @@ static void scan_directory(scan_context *context, const char *absolute,
     int allow_skip = dir_unchanged && (!context->sort || platform != NULL);
     sidecar_list sidecars = {0};
     build_sidecar_list(absolute, entries, count, &sidecars);
+
+    /* A loose directory that carries a gamelist or a media folder can only be
+       sorted as a whole: the metadata has to move with the ROMs, and only
+       when the whole directory belongs to one platform and the platform
+       folder has no metadata of its own yet. */
+    int allow_sort = 1;
+    if (context->sort && !platform) {
+        int has_gamelist = directory_has_gamelist(absolute);
+        int has_media = directory_has_media(absolute);
+        if (has_gamelist || has_media) {
+            const char *only = single_platform_for_dir(context, absolute,
+                                                       entries, count,
+                                                       &sidecars);
+            if (only && metadata_destination_free(context, only, has_gamelist,
+                                                  has_media)) {
+                move_directory_metadata(context, absolute, only, has_gamelist,
+                                        has_media);
+                char destination[CROM_PATH_MAX];
+                if (make_path(context->root, only, destination,
+                              sizeof(destination)) == 0) {
+                    context->gamelist_loaded = 1;
+                    load_gamelist(context, destination, only);
+                }
+            } else {
+                allow_sort = 0;
+            }
+        }
+    }
+
     int i = 0;
     for (; i < count && !context->failed; ++i) {
         const char *name = entries[i]->d_name;
@@ -2175,7 +2362,7 @@ static void scan_directory(scan_context *context, const char *absolute,
                 } else {
                     ensure_gamelist(context, absolute, relative);
                     process_file(context, child_absolute, relative, name,
-                                 platform, &target);
+                                 platform, &target, 0);
                 }
             }
         } else if (S_ISDIR(info.st_mode)) {
@@ -2209,7 +2396,7 @@ static void scan_directory(scan_context *context, const char *absolute,
             } else {
                 ensure_gamelist(context, absolute, relative);
                 process_file(context, child_absolute, relative, name, platform,
-                             &info);
+                             &info, allow_sort);
             }
         }
         free(entries[i]);

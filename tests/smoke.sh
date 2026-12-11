@@ -949,6 +949,41 @@ if [ -n "$sort_lib" ]; then
     curl -fsS -X DELETE "$BASE/api/libraries/$sort_lib" >/dev/null
 fi
 
+printf '==> sorting a loose directory with metadata\n'
+mkdir -p "$TMP/sort2/roms/media/box2d" "$TMP/sort2/roms/gbc"
+printf 'ALPHA' > "$TMP/sort2/roms/Alpha.gbc"
+printf 'PNGDATA' > "$TMP/sort2/roms/media/box2d/Alpha.png"
+cat > "$TMP/sort2/roms/gamelist.xml" <<'XML'
+<?xml version="1.0"?>
+<gameList>
+  <game>
+    <path>./Alpha.gbc</path>
+    <name>Alpha Adventure</name>
+    <image>./media/box2d/Alpha.png</image>
+  </game>
+</gameList>
+XML
+curl -fsS -X POST \
+    "$BASE/api/libraries?name=SortMeta&path=$TMP/sort2/roms" >/dev/null
+sort2_lib=$(curl -fsS "$BASE/api/libraries" |
+    sed -n 's/.*"id":\([0-9][0-9]*\),"name":"SortMeta".*/\1/p' | head -n 1)
+sorted=$(curl -fsS -X POST "$BASE/api/scan?sort=1&library=$sort2_lib")
+check_contains "metadata sort moved the ROM" "$sorted" '"moved":1'
+if [ -f "$TMP/sort2/roms/gbc/Alpha.gbc" ] &&
+   [ -f "$TMP/sort2/roms/gbc/gamelist.xml" ] &&
+   [ -f "$TMP/sort2/roms/gbc/media/box2d/Alpha.png" ]; then
+    ok "gamelist and media moved with the ROM"
+else
+    bad "gamelist and media moved with the ROM"
+    find "$TMP/sort2/roms" -type f
+fi
+alpha=$(curl -fsS "$BASE/api/games?q=Alpha%20Adventure")
+check_contains "moved metadata keeps the title" "$alpha" '"title":"Alpha Adventure"'
+check_contains "moved artwork still resolves" "$alpha" '"box":true'
+if [ -n "$sort2_lib" ]; then
+    curl -fsS -X DELETE "$BASE/api/libraries/$sort2_lib" >/dev/null
+fi
+
 printf '==> maintenance\n'
 curl -fsS -X POST "$BASE/api/games/1/user?favorite=1&notes=keep%20me" >/dev/null
 rebuilt=$(curl -fsS -X POST "$BASE/api/reset?target=index")

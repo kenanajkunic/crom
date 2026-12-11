@@ -130,11 +130,17 @@ folder name wins.
 Loose files can be tidied up: **Sort loose files** in the Libraries dialog, or
 `POST /api/scan?sort=1`, moves any ROM that sits outside a platform folder into
 the folder its platform calls for (`gb/`, `nes/`, …). Only single-file games
-are moved — a `.cue`/`.gdi`/`.m3u` set, or a folder that carries its own
-`media/`, is left where it is. Artwork named after the ROM (`Game-boxart.png`
-and friends) moves with it, an existing file at the destination is never
-overwritten (that file is reported as skipped), and a moved game keeps its id,
-saves and user data because its content fingerprint is unchanged.
+are moved — a `.cue`/`.gdi`/`.m3u` set is left where it is. Artwork named after
+the ROM (`Game-boxart.png` and friends) moves with it.
+
+A directory that also holds a `gamelist.xml` or a `media/` folder is sorted as
+a unit: the metadata moves next to the ROMs so titles and covers keep
+resolving. That only happens when every ROM in the directory belongs to the
+same platform and the platform folder has no metadata of its own yet;
+otherwise nothing in that directory is moved. An existing file at the
+destination is never overwritten (it is reported as skipped), and a moved game
+keeps its id, saves and user data because its content fingerprint is
+unchanged.
 
 The upload dialog detects the platform from the file extension (`.gba`, `.nes`,
 `.sfc`, `.cso`, `.pbp`, `.p8.png`, and so on). For a bare `.iso`, `.bin` or

@@ -287,7 +287,7 @@ make emulatorjs
 ```
 
 That downloads the loader, UI, compression helpers and the cores used by every
-platform crom understands (about 80 MB), which makes play work fully offline.
+platform crom understands (about 160 MB), which makes play work fully offline.
 To save bandwidth, install only the systems you need:
 
 ```sh

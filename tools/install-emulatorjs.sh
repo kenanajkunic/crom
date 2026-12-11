@@ -33,7 +33,7 @@ cores into web/emulatorjs/. Core names come from EmulatorJS, for example:
 gambatte (Game Boy), fceumm (NES), snes9x (SNES), genesis_plus_gx (Genesis),
 mgba (GBA), mupen64plus_next (N64), pcsx_rearmed (PlayStation).
 
-Use --all to install every core mapped by crom for offline play (~80 MB).
+Use --all to install every core mapped by crom for offline play (~160 MB).
 Missing cores can also be fetched from the EmulatorJS CDN at runtime.
 EOF
 }

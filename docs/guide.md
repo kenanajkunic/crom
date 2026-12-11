@@ -147,8 +147,8 @@ source build installs it once:
 make emulatorjs
 ```
 
-That downloads about 80 MB, including every core crom maps. To save bandwidth,
-install only what you need:
+That downloads about 160 MB, including every core crom maps. Release archives
+and images already include it. To save bandwidth, install only what you need:
 
 ```sh
 tools/install-emulatorjs.sh gambatte          # Game Boy

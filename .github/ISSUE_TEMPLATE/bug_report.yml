@@ -1,0 +1,45 @@
+name: "Bug report"
+description: Something is broken or crashes.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. For security issues use the private reporting
+        link in SECURITY.md instead of this form.
+  - type: input
+    id: version
+    attributes:
+      label: crom version
+      description: Output of `crom --version` or the `version` field from `/api/health`.
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How do you run crom?
+      options:
+        - Built from source
+        - Release archive
+        - Docker or Compose
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you expected, what you saw, and the exact steps.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Server output around the failure. Remove paths and secrets you do not want public.
+      render: shell
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: OS and architecture, for example Debian 12 amd64 or macOS 15 arm64.

@@ -1,0 +1,35 @@
+name: "Feature request"
+description: Suggest a change in behaviour or a new capability.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        crom stays small on purpose: a single C binary, a static front end and
+        plain files on disk. Explain the problem before the solution.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like crom to do?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you have tried
+      description: Other tools, manual steps, or workarounds.
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: This can be done without adding a runtime dependency or a second binary.
+          required: false
+        - label: I can help test this.
+          required: false

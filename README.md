@@ -1,5 +1,8 @@
 # crom
 
+[![CI](https://github.com/kenanajkunic/crom/actions/workflows/ci.yml/badge.svg)](https://github.com/kenanajkunic/crom/actions/workflows/ci.yml)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+
 A small, self-hosted ROM manager written as a single C binary with a static
 vanilla-JS front end. Point it at one or more folders of
 ROMs and it gives you a browsable library with a homepage, continue-playing

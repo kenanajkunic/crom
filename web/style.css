@@ -606,7 +606,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .load-row { display: flex; justify-content: center; padding: 18px 0 8px; }
 .load-row .btn { min-width: 180px; }
 
-.empty {
+.empty-state {
   margin: 34px auto;
   max-width: 430px;
   padding: 38px 26px;
@@ -616,8 +616,8 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   background: rgba(23, 24, 27, 0.5);
 }
 .empty-glyph { font-size: 40px; color: var(--dim); opacity: 0.55; }
-.empty h2 { margin: 12px 0 6px; font-family: var(--display); font-weight: 500; font-size: 23px; letter-spacing: -0.02em; }
-.empty p { margin: 0 auto 18px; color: var(--muted); font-size: 13px; line-height: 1.55; max-width: 320px; }
+.empty-state h2 { margin: 12px 0 6px; font-family: var(--display); font-weight: 500; font-size: 23px; letter-spacing: -0.02em; }
+.empty-state p { margin: 0 auto 18px; color: var(--muted); font-size: 13px; line-height: 1.55; max-width: 320px; }
 
 .footer {
   display: flex; justify-content: space-between; gap: 16px;
@@ -1042,7 +1042,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
 }
 .modal-head h2 { font-size: 21px; font-weight: 600; letter-spacing: -0.02em; }
-.empty h2,
+.empty-state h2,
 .home-empty h2 { font-family: var(--sans); font-weight: 600; }
 
 /* ---------- platforms and collections ---------- */
@@ -1660,7 +1660,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   text-transform: none;
 }
 
-.empty,
+.empty-state,
 .home-empty {
   border-style: solid;
   border-color: rgba(255, 255, 255, 0.07);

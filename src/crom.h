@@ -8,6 +8,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sqlite3.h>
@@ -195,9 +196,17 @@ int db_libraries_json(crom_db *database, strbuf *out, char *error,
 
 /* ---- scanner --------------------------------------------------------- */
 
+/* Optional hooks for a scan running in the background: cancellation from the
+   shutdown path and a progress counter for the status endpoint. */
+typedef struct {
+    volatile sig_atomic_t *cancel;
+    void (*progress)(long games, void *user);
+    void *user;
+} scan_progress;
+
 int scan_library(crom_db *database, long library_id, const char *root,
-                 int sort, long *games, long *moved, long *skipped,
-                 char *error, size_t error_size);
+                 int sort, const scan_progress *progress, long *games,
+                 long *moved, long *skipped, char *error, size_t error_size);
 int scan_library_signature(const char *root, unsigned long long *signature);
 int scan_skip_directory(const char *name);
 char *metadata_sort_title(const char *title);

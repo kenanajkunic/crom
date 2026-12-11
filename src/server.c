@@ -960,7 +960,8 @@ static enum MHD_Result serve_file(struct MHD_Connection *connection,
 
 /* ---- library scanning ------------------------------------------------ */
 
-static int scan_one_library(library_t *library, int sort, long *games,
+static int scan_one_library(library_t *library, int sort,
+                            const scan_progress *progress, long *games,
                             long *moved, long *skipped, char *error,
                             size_t error_size)
 {
@@ -969,15 +970,17 @@ static int scan_one_library(library_t *library, int sort, long *games,
        write happening on the request connection. */
     crom_db view = database;
     view.db = database.scan_db;
-    int result = scan_library(&view, library->id, library->path, sort, games,
-                              moved, skipped, error, error_size);
+    int result = scan_library(&view, library->id, library->path, sort,
+                              progress, games, moved, skipped, error,
+                              error_size);
     pthread_mutex_unlock(&scan_mutex);
     return result;
 }
 
-static int scan_libraries(long only_id, int sort, long *total, long *moved,
-                          long *skipped, char *error, size_t error_size,
-                          int verbose)
+static int scan_libraries(long only_id, int sort,
+                          const scan_progress *progress, long *total,
+                          long *moved, long *skipped, char *error,
+                          size_t error_size, int verbose)
 {
     long sum = 0;
     long moved_sum = 0;
@@ -998,8 +1001,9 @@ static int scan_libraries(long only_id, int sort, long *total, long *moved,
         long library_moved = 0;
         long library_skipped = 0;
         char message[512] = {0};
-        if (scan_one_library(&snapshot[i], sort, &games, &library_moved,
-                             &library_skipped, message, sizeof(message)) != 0) {
+        if (scan_one_library(&snapshot[i], sort, progress, &games,
+                             &library_moved, &library_skipped, message,
+                             sizeof(message)) != 0) {
             failed = 1;
             snprintf(last_error, sizeof(last_error), "%s", message);
             fprintf(stderr, "crom: scan failed for %s: %s\n", snapshot[i].name,
@@ -1032,6 +1036,8 @@ static int scan_libraries(long only_id, int sort, long *total, long *moved,
 
 /* Defined with the rest of the state-file cleanup; used after scans. */
 static void prune_orphans(void);
+/* Defined with the background scan; the watcher yields to it. */
+static int scan_job_is_running(void);
 
 typedef struct {
     long id;
@@ -1292,11 +1298,14 @@ static void *watch_libraries(void *unused)
         free(snapshot);
         if (!changed_count)
             continue;
+        /* A manual scan covers everything already. */
+        if (scan_job_is_running())
+            continue;
         /* Rescan only the libraries that changed, not the whole collection. */
         for (size_t i = 0; i < changed_count; ++i) {
             long total = 0;
             char error[512] = {0};
-            if (scan_libraries(changed[i], 0, &total, NULL, NULL, error,
+            if (scan_libraries(changed[i], 0, NULL, &total, NULL, NULL, error,
                                sizeof(error), 0) != 0) {
                 fprintf(stderr, "crom: watcher scan failed: %s\n",
                         error[0] ? error : "unknown error");
@@ -3523,8 +3532,8 @@ static int add_library(const char *name, const char *path, int persist,
         long games = 0;
         char message[512] = {0};
         if (have_library &&
-            scan_one_library(&library_entry, 0, &games, NULL, NULL, message,
-                             sizeof(message)) != 0)
+            scan_one_library(&library_entry, 0, NULL, &games, NULL, NULL,
+                             message, sizeof(message)) != 0)
             fprintf(stderr, "crom: initial scan failed: %s\n", message);
     }
     return 0;
@@ -3622,6 +3631,9 @@ static enum MHD_Result api_remove_library(struct MHD_Connection *connection,
     return send_ok(connection);
 }
 
+static enum MHD_Result api_scan_start(struct MHD_Connection *connection,
+                                      long only, int sort);
+
 /* Maintenance: rebuild the index, drop cached disc archives, or start over. */
 static enum MHD_Result api_reset(struct MHD_Connection *connection)
 {
@@ -3656,9 +3668,11 @@ static enum MHD_Result api_reset(struct MHD_Connection *connection)
         if (cleared != 0)
             return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                               "cannot reset the index");
+        if (query_truthy(connection, "background"))
+            return api_scan_start(connection, 0, 0);
         long total = 0;
-        if (scan_libraries(0, 0, &total, NULL, NULL, error, sizeof(error),
-                           1) != 0)
+        if (scan_libraries(0, 0, NULL, &total, NULL, NULL, error,
+                           sizeof(error), 1) != 0)
             return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                               error[0] ? error : "scan failed");
         prune_orphans();
@@ -3683,9 +3697,11 @@ static enum MHD_Result api_reset(struct MHD_Connection *connection)
         if (make_path(database.state_dir, "cache", directory,
                       sizeof(directory)) == 0)
             rm_rf(directory);
+        if (query_truthy(connection, "background"))
+            return api_scan_start(connection, 0, 0);
         long total = 0;
-        if (scan_libraries(0, 0, &total, NULL, NULL, error, sizeof(error),
-                           1) != 0)
+        if (scan_libraries(0, 0, NULL, &total, NULL, NULL, error,
+                           sizeof(error), 1) != 0)
             return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                               error[0] ? error : "scan failed");
         strbuf body;
@@ -3698,16 +3714,173 @@ static enum MHD_Result api_reset(struct MHD_Connection *connection)
     return send_error(connection, MHD_HTTP_BAD_REQUEST, "unknown target");
 }
 
-static enum MHD_Result api_scan(struct MHD_Connection *connection)
+/* ---- background scans ------------------------------------------------ */
+
+typedef struct {
+    int running;
+    int failed;
+    long only_id;
+    int sort;
+    long games;
+    long moved;
+    long skipped;
+    time_t started;
+    time_t finished;
+    char error[512];
+} scan_job_state;
+
+static scan_job_state scan_job;
+static pthread_mutex_t scan_job_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t scan_job_cond = PTHREAD_COND_INITIALIZER;
+static pthread_t scan_job_thread;
+static int scan_job_thread_started;
+static volatile sig_atomic_t scan_job_cancel;
+
+static void scan_job_progress(long games, void *user)
 {
-    long only = query_long(connection, "library", 0);
-    int sort = query_truthy(connection, "sort");
+    (void)user;
+    pthread_mutex_lock(&scan_job_mutex);
+    scan_job.games = games;
+    pthread_mutex_unlock(&scan_job_mutex);
+}
+
+static int scan_job_is_running(void)
+{
+    pthread_mutex_lock(&scan_job_mutex);
+    int running = scan_job.running;
+    pthread_mutex_unlock(&scan_job_mutex);
+    return running;
+}
+
+static void *scan_job_main(void *unused)
+{
+    (void)unused;
+    pthread_mutex_lock(&scan_job_mutex);
+    long only = scan_job.only_id;
+    int sort = scan_job.sort;
+    pthread_mutex_unlock(&scan_job_mutex);
+
+    scan_progress progress = { &scan_job_cancel, scan_job_progress, NULL };
     long total = 0;
     long moved = 0;
     long skipped = 0;
     char error[512] = {0};
-    int result = scan_libraries(only, sort, &total, &moved, &skipped, error,
-                                sizeof(error), 1);
+    int result = scan_libraries(only, sort, &progress, &total, &moved,
+                                &skipped, error, sizeof(error), 1);
+    if (result == 0)
+        prune_orphans();
+
+    pthread_mutex_lock(&scan_job_mutex);
+    scan_job.running = 0;
+    scan_job.failed = result != 0;
+    scan_job.games = total;
+    scan_job.moved = moved;
+    scan_job.skipped = skipped;
+    scan_job.finished = time(NULL);
+    if (result != 0)
+        snprintf(scan_job.error, sizeof(scan_job.error), "%s",
+                 error[0] ? error : "scan failed");
+    pthread_cond_broadcast(&scan_job_cond);
+    pthread_mutex_unlock(&scan_job_mutex);
+    return NULL;
+}
+
+static enum MHD_Result api_scan_start(struct MHD_Connection *connection,
+                                      long only, int sort)
+{
+    pthread_mutex_lock(&scan_job_mutex);
+    if (scan_job.running) {
+        pthread_mutex_unlock(&scan_job_mutex);
+        return send_error(connection, MHD_HTTP_CONFLICT,
+                          "a scan is already running");
+    }
+    scan_job.running = 1;
+    scan_job.failed = 0;
+    scan_job.error[0] = '\0';
+    scan_job.only_id = only;
+    scan_job.sort = sort;
+    scan_job.games = 0;
+    scan_job.moved = 0;
+    scan_job.skipped = 0;
+    scan_job.started = time(NULL);
+    scan_job.finished = 0;
+    scan_job_cancel = 0;
+    pthread_mutex_unlock(&scan_job_mutex);
+
+    if (scan_job_thread_started) {
+        pthread_join(scan_job_thread, NULL);
+        scan_job_thread_started = 0;
+    }
+    if (pthread_create(&scan_job_thread, NULL, scan_job_main, NULL) != 0) {
+        pthread_mutex_lock(&scan_job_mutex);
+        scan_job.running = 0;
+        pthread_mutex_unlock(&scan_job_mutex);
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          "cannot start the scan");
+    }
+    scan_job_thread_started = 1;
+    static const char started[] = "{\"ok\":true,\"started\":true}";
+    return send_buffer(connection, MHD_HTTP_ACCEPTED,
+                       "application/json; charset=utf-8", started,
+                       sizeof(started) - 1);
+}
+
+static enum MHD_Result api_scan_status(struct MHD_Connection *connection)
+{
+    strbuf body;
+    sb_init(&body);
+    pthread_mutex_lock(&scan_job_mutex);
+    sb_printf(&body,
+              "{\"running\":%s,\"games\":%ld,\"moved\":%ld,"
+              "\"skipped\":%ld,\"started\":%lld,\"finished\":%lld",
+              scan_job.running ? "true" : "false", scan_job.games,
+              scan_job.moved, scan_job.skipped, (long long)scan_job.started,
+              (long long)scan_job.finished);
+    if (scan_job.failed) {
+        sb_puts(&body, ",\"error\":");
+        sb_json_string(&body, scan_job.error);
+    }
+    pthread_mutex_unlock(&scan_job_mutex);
+    sb_putc(&body, '}');
+    enum MHD_Result result = send_json(connection, MHD_HTTP_OK, &body);
+    sb_free(&body);
+    return result;
+}
+
+/* Cancel a running scan and wait for it, so the database can be closed. */
+static void stop_scan_job(void)
+{
+    pthread_mutex_lock(&scan_job_mutex);
+    if (scan_job.running) {
+        scan_job_cancel = 1;
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += 10;
+        while (scan_job.running) {
+            if (pthread_cond_timedwait(&scan_job_cond, &scan_job_mutex,
+                                       &deadline) != 0)
+                break;
+        }
+    }
+    pthread_mutex_unlock(&scan_job_mutex);
+    if (scan_job_thread_started) {
+        pthread_join(scan_job_thread, NULL);
+        scan_job_thread_started = 0;
+    }
+}
+
+static enum MHD_Result api_scan(struct MHD_Connection *connection)
+{
+    long only = query_long(connection, "library", 0);
+    int sort = query_truthy(connection, "sort");
+    if (query_truthy(connection, "background"))
+        return api_scan_start(connection, only, sort);
+    long total = 0;
+    long moved = 0;
+    long skipped = 0;
+    char error[512] = {0};
+    int result = scan_libraries(only, sort, NULL, &total, &moved, &skipped,
+                                error, sizeof(error), 1);
     if (result == 0)
         prune_orphans();
     strbuf body;
@@ -4240,8 +4413,8 @@ static enum MHD_Result finish_upload(struct MHD_Connection *connection,
         char error[512] = {0};
         int scanned = 0;
         if (have_library &&
-            scan_one_library(&library_entry, 0, &games, NULL, NULL, error,
-                             sizeof(error)) == 0)
+            scan_one_library(&library_entry, 0, NULL, &games, NULL, NULL,
+                             error, sizeof(error)) == 0)
             scanned = 1;
         strbuf body;
         sb_init(&body);
@@ -4445,6 +4618,8 @@ static enum MHD_Result route_get(struct MHD_Connection *connection,
 {
     if (strcmp(url, "/api/health") == 0)
         return api_health(connection);
+    if (strcmp(url, "/api/scan") == 0)
+        return api_scan_status(connection);
     if (strcmp(url, "/api/config") == 0)
         return api_config(connection);
     if (strcmp(url, "/api/bios") == 0)
@@ -5073,7 +5248,7 @@ int main(int argc, char **argv)
     if (scan_at_startup && library_count) {
         long total = 0;
         char scan_error[512] = {0};
-        if (scan_libraries(0, 0, &total, NULL, NULL, scan_error,
+        if (scan_libraries(0, 0, NULL, &total, NULL, NULL, scan_error,
                            sizeof(scan_error), 1) != 0)
             fprintf(stderr, "crom: scan warning: %s\n", scan_error);
         else {
@@ -5133,6 +5308,7 @@ int main(int argc, char **argv)
     if (watch_thread_started)
         pthread_join(watch_thread, NULL);
     MHD_stop_daemon(daemon);
+    stop_scan_job();
     db_close(&database);
     return 0;
 }

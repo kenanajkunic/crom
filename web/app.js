@@ -872,7 +872,11 @@ async function api(path, options = {}) {
     try { data = await response.json(); } catch (_) { data = null; }
   }
   if (!response.ok) {
-    throw new Error((data && data.error) || `Request failed (${response.status})`);
+    const error = new Error(
+      (data && data.error) || `Request failed (${response.status})`,
+    );
+    error.status = response.status;
+    throw error;
   }
   return data;
 }
@@ -3098,15 +3102,17 @@ async function openManage() {
   const maintenanceRow = el('div', 'form-row');
   maintenanceRow.append(el('label', '', 'Reset'));
   const buttons = el('div', 'maintenance-actions');
-  const resetButton = (label, question, target, describe, danger) => {
+  const resetButton = (label, question, target, describe, danger, background) => {
     const button = el('button', `btn tiny${danger ? ' danger' : ''}`, label);
     button.type = 'button';
     button.addEventListener('click', async () => {
       if (!confirm(question)) return;
       button.disabled = true;
       try {
-        const result = await api(`/api/reset?target=${target}`, { method: 'POST' });
-        toast(describe(result), 'success');
+        const query = `/api/reset?target=${target}${background ? '&background=1' : ''}`;
+        const result = await api(query, { method: 'POST' });
+        const final = background ? await waitForScan(button) : result;
+        toast(describe(final), 'success');
         libraries = await api('/api/libraries');
         renderLibraries(libraries);
         await refreshCounts();
@@ -3124,6 +3130,8 @@ async function openManage() {
     'Re-read every file in every library? Favorites, notes and saves are kept.',
     'index',
     (result) => `Index rebuilt — ${result.games.toLocaleString(UI_LOCALE)} games`,
+    false,
+    true,
   );
   resetButton(
     'Clear cache',
@@ -3143,6 +3151,7 @@ async function openManage() {
     'Delete the entire index, favorites, notes, play time and save files, then rescan? ROMs and artwork stay on disk. This cannot be undone.',
     'db',
     (result) => `Database reset — ${result.games.toLocaleString(UI_LOCALE)} games indexed`,
+    true,
     true,
   );
   maintenanceRow.append(buttons);
@@ -3410,6 +3419,25 @@ async function openManage() {
 
 /* ---------- scanning ---------- */
 
+/* A scan runs in the background so a large library cannot hold the request
+   open past a proxy timeout. Poll the status endpoint until it finishes. */
+async function waitForScan(button) {
+  let status = null;
+  for (let i = 0; i < 1200; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    status = await api('/api/scan');
+    if (button) {
+      button.title = status.running
+        ? `Indexing… ${status.games.toLocaleString(UI_LOCALE)} games`
+        : '';
+    }
+    if (!status.running) break;
+  }
+  if (!status || status.running) throw new Error('The scan is taking too long');
+  if (status.error) throw new Error(status.error);
+  return status;
+}
+
 async function rescan() {
   if (!requireWrites()) return;
   if (!state.libraries.length) {
@@ -3421,8 +3449,14 @@ async function rescan() {
   button.disabled = true;
   toast('Rescanning libraries…');
   try {
-    const result = await api('/api/scan', { method: 'POST' });
-    toast(`Scan complete — ${result.games.toLocaleString(UI_LOCALE)} games indexed`, 'success');
+    try {
+      await api('/api/scan?background=1', { method: 'POST' });
+    } catch (error) {
+      /* Another tab may already be scanning; watch that one instead. */
+      if (error.status !== 409) throw error;
+    }
+    const status = await waitForScan(button);
+    toast(`Scan complete — ${status.games.toLocaleString(UI_LOCALE)} games indexed`, 'success');
     await refreshCounts();
     await loadGames(true);
   } catch (error) {
@@ -3430,6 +3464,7 @@ async function rescan() {
   } finally {
     button.classList.remove('spinning');
     button.disabled = false;
+    button.title = 'Rescan libraries';
   }
 }
 

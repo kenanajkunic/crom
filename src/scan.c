@@ -98,6 +98,7 @@ typedef struct {
     size_t pending_count;
     size_t pending_capacity;
     int gamelist_loaded;
+    const scan_progress *progress;
     int sort;
     long moved;
     long skipped;
@@ -2054,6 +2055,10 @@ static void process_file(scan_context *context, const char *absolute,
     if (!game.id && game.content_key && !known)
         remember_pending(context, placed, relative, game.content_key,
                          (long long)info->st_mtime);
+    if (context->progress && context->progress->progress &&
+        context->collected_count % 200 == 0)
+        context->progress->progress((long)context->collected_count,
+                                    context->progress->user);
 }
 
 /* Timestamp of the directory's gamelist.xml, or zeroes when there is none. */
@@ -2256,11 +2261,22 @@ static void move_directory_metadata(scan_context *context, const char *absolute,
     }
 }
 
+static int scan_cancelled(scan_context *context)
+{
+    if (context->progress && context->progress->cancel &&
+        *context->progress->cancel) {
+        context->failed = 1;
+        snprintf(context->error, sizeof(context->error), "scan cancelled");
+        return 1;
+    }
+    return 0;
+}
+
 static void scan_directory(scan_context *context, const char *absolute,
                            const char *relative, const char *platform,
                            int depth)
 {
-    if (context->failed || depth > 32)
+    if (context->failed || depth > 32 || scan_cancelled(context))
         return;
 
     long long gamelist_mtime = 0;
@@ -2320,6 +2336,8 @@ static void scan_directory(scan_context *context, const char *absolute,
 
     int i = 0;
     for (; i < count && !context->failed; ++i) {
+        if (scan_cancelled(context))
+            break;
         const char *name = entries[i]->d_name;
         if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 ||
             name[0] == '.') {
@@ -2416,8 +2434,8 @@ static void scan_directory(scan_context *context, const char *absolute,
 }
 
 int scan_library(crom_db *database, long library_id, const char *root,
-                 int sort, long *games, long *moved, long *skipped,
-                 char *error, size_t error_size)
+                 int sort, const scan_progress *progress, long *games,
+                 long *moved, long *skipped, char *error, size_t error_size)
 {
     char canonical[CROM_PATH_MAX];
     if (!realpath(root, canonical)) {
@@ -2438,6 +2456,7 @@ int scan_library(crom_db *database, long library_id, const char *root,
     context.database = database;
     context.library_id = library_id;
     context.sort = sort;
+    context.progress = progress;
     snprintf(context.root, sizeof(context.root), "%s", canonical);
 
     /* Load what the previous scan knew so unchanged files can be skipped
@@ -2491,6 +2510,16 @@ int scan_library(crom_db *database, long library_id, const char *root,
         return -1;
     }
     for (size_t i = 0; i < context.collected_count; ++i) {
+        if (scan_cancelled(&context)) {
+            db_abort_scan(database, context.statement);
+            scanned_games_free(&context);
+            table_free(&context.entries);
+            dir_cache_flush(&context);
+            index_free(&context);
+            if (error && error_size)
+                snprintf(error, error_size, "%s", context.error);
+            return -1;
+        }
         const game_t *game = &context.collected[i];
         int written = game->id
             ? db_update_game_row(context.update, game->id, context.scan_id,

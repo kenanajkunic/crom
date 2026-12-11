@@ -1054,6 +1054,47 @@ if [ -n "$orph_lib" ]; then
     curl -fsS -X DELETE "$BASE/api/libraries/$orph_lib" >/dev/null
 fi
 
+printf '==> background scan\n'
+started=$(curl -fsS -X POST "$BASE/api/scan?background=1")
+check_contains "background scan starts" "$started" '"started":true'
+running=true
+tries=0
+while [ "$tries" -lt 200 ]; do
+    status=$(curl -fsS "$BASE/api/scan")
+    case $status in
+        *'"running":false'*) running=false; break ;;
+    esac
+    sleep 0.1
+    tries=$((tries + 1))
+done
+check_status "background scan finishes" false "$running"
+check_contains "background scan reports games" "$status" '"games":'
+check_contains "background index reset starts" \
+    "$(curl -fsS -X POST "$BASE/api/reset?target=index&background=1")" \
+    '"started":true'
+tries=0
+while [ "$tries" -lt 200 ]; do
+    status=$(curl -fsS "$BASE/api/scan")
+    case $status in
+        *'"running":false'*) break ;;
+    esac
+    sleep 0.1
+    tries=$((tries + 1))
+done
+check_contains "background index reset finishes" "$status" '"games":'
+check_status "second scan while idle accepted" 202 \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+        "$BASE/api/scan?background=1")"
+tries=0
+while [ "$tries" -lt 200 ]; do
+    status=$(curl -fsS "$BASE/api/scan")
+    case $status in
+        *'"running":false'*) break ;;
+    esac
+    sleep 0.1
+    tries=$((tries + 1))
+done
+
 printf '==> static files\n'
 check_contains "scripts gzip when accepted" \
     "$(curl -sSI -H 'Accept-Encoding: gzip' "$BASE/app.js")" \

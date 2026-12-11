@@ -81,6 +81,10 @@ rather than one per file; files are re-fingerprinted every 20 ticks so edits
 in place are picked up too. Set `CROM_WATCH_SECONDS` to change the interval,
 or to `0` to disable it.
 
+The Rescan button runs the scan in the background and polls `GET /api/scan`,
+so a very large library cannot hold a request open past a reverse proxy's
+timeout. Scripts can keep using the synchronous form.
+
 Rescans are incremental. A file whose size and modification time still match
 the index is not parsed again, and a directory's files are only re-read when
 its gamelist or artwork changed. On a 30,000-game library a rescan with
@@ -454,10 +458,11 @@ then writes a fresh file.
 | POST | `/api/games/<id>/user?favorite=1&status=playing&rating=4&notes=...` | update user data; `play=1` records a play, `seconds=N` adds play time |
 | POST | `/api/games/<id>/metadata?title=...&platform=...&release_date=...` | update metadata and write `gamelist.xml` |
 | POST | `/api/upload?platform=gb&filename=x.gb&library=1&overwrite=1` | upload a ROM (raw body) |
-| POST | `/api/scan` | rescan libraries (`?library=<id>` for one); `?sort=1` also moves loose ROMs into their platform folders and reports `moved`/`skipped` |
-| POST | `/api/reset?target=index` | forget the per-directory stamps and re-read every file; ids, favorites, notes and saves are kept |
+| GET | `/api/scan` | scan status: `running`, `games` found so far, `moved`/`skipped`, start and finish times, `error` when it failed |
+| POST | `/api/scan` | rescan libraries (`?library=<id>` for one); `?sort=1` also moves loose ROMs into their platform folders and reports `moved`/`skipped`; `?background=1` starts it in the background and returns `202` |
+| POST | `/api/reset?target=index` | forget the per-directory stamps and re-read every file; ids, favorites, notes and saves are kept; `?background=1` runs the rescan in the background |
 | POST | `/api/reset?target=cache` | delete cached multi-disc archives (rebuilt on demand) |
-| POST | `/api/reset?target=db` | delete the index, user data and save files, then rescan; ROMs and artwork stay on disk |
+| POST | `/api/reset?target=db` | delete the index, user data and save files, then rescan; ROMs and artwork stay on disk; `?background=1` for the rescan |
 | GET/POST | `/api/libraries` | list libraries, or add one with `?name=...&path=...` |
 | DELETE | `/api/libraries/<id>` | remove a library |
 | POST | `/api/remove-library?id=<id>` | legacy remove endpoint |

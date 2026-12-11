@@ -1,0 +1,75 @@
+# Changelog
+
+All notable changes to crom are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and crom uses
+[semantic versioning](https://semver.org/): a minor release may add endpoints
+or options, a major release may change the database schema in a way that needs
+a manual step.
+
+## [Unreleased]
+
+Nothing yet.
+
+## [0.1.0] - 2026-12-11
+
+The first tagged release. crom is a single C binary with a static web front
+end; the ROM folders are the source of truth and SQLite is a rebuildable
+catalogue.
+
+### Added
+
+- ROM libraries: multiple libraries, recursive scanning, platform detection
+  from folder names and extensions, bare-disc sniffing, and EmulationStation
+  `gamelist.xml` import.
+- Fast rescans: content fingerprints, per-directory stamps, incremental file
+  parsing, a directory watcher, and background scans with progress at
+  `GET /api/scan`.
+- Library tools: loose-file sorting into platform folders, upload with platform
+  detection, multi-file and multi-disc sets, and maintenance actions to rebuild
+  the index, cache or database.
+- Metadata: a per-game editor for title, console, dates, companies, genre,
+  players, rating, description, cover art and screenshot; optional
+  libretro-thumbnails, Wikipedia and Wikidata helpers; bulk artwork and a
+  review queue for missing details.
+- Browse and search: Home shelves, live search, platform and status filters,
+  grid and list views, favourites, play statuses, bulk selection, and
+  keyboard shortcuts.
+- Play: EmulatorJS integration, per-game core choice, multi-disc playlists,
+  BIOS management, save RAM and save states with ten-version history,
+  automatic sync, and play-time tracking.
+- Deployment: `make install`, a Dockerfile and Compose file, a systemd unit and
+  a launchd agent.
+- Security: optional HTTP Basic auth, `--password-file`, per-address throttling
+  of wrong passwords, `--access-log`, a loopback-only write default, CSRF
+  origin checks, path validation, upload size limits and image type detection.
+- UI: dark and light themes that follow the system, an accessibility pass
+  (one target per card, labelled dialogs, visible focus, reduced motion),
+  100/100/100 Lighthouse on the main pages, lazy-loaded artwork, and short
+  page transitions.
+
+### Changed
+
+- Rescans are incremental and the library watcher tracks directories instead
+  of every file.
+- Static scripts, styles, pages and SVG are served `no-cache`; artwork and
+  media keep validators and range support. Scripts and styles are gzipped.
+- Metadata edits are written both to `gamelist.xml` and to SQLite, so a
+  library remains usable outside crom.
+
+### Fixed
+
+- Scanner writes are isolated from user writes, so a failed scan cannot roll
+  back favourites, notes or uploads.
+- Save deletion is atomic, shutdown waits for active requests, and save
+  directories follow renamed games through their content fingerprint.
+- Broken `gamelist.xml` files are renamed rather than overwritten; XML escaping
+  and percent signs in save filenames are handled correctly.
+- Coverless cards no longer inherit empty-state panel styles, and the layout no
+  longer shifts when the scrollbar appears.
+
+### Security
+
+- The database is checked with `PRAGMA quick_check` at startup and backed up
+  with `VACUUM INTO` before a schema upgrade.
+- Removing a game or library moves saves to `saves/.orphaned/` instead of
+  deleting them; clearing them is explicit.

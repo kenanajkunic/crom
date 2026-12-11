@@ -14,6 +14,17 @@ helpers can fetch box art and screenshots from libretro-thumbnails and details
 from Wikipedia and Wikidata, as described under
 [Metadata](#editing-and-fetching-metadata).
 
+## Documentation
+
+- [Guide](docs/guide.md) — install, first library, metadata, playing and
+  backups.
+- [Deployment](docs/deployment.md) — systemd, launchd, Docker, TLS reverse
+  proxies and permissions.
+- [Architecture](docs/architecture.md) — how the scanner, database and web app
+  fit together.
+- [Contributing](CONTRIBUTING.md) — build, tests and conventions.
+- [Changelog](CHANGELOG.md) — what changed in each release.
+
 ## Requirements
 
 - C11 compiler and `make`
@@ -339,6 +350,9 @@ Platform icons live in `web/icons/platforms/` and are covered by
 built-in monochrome glyph set.
 
 ## Deployment
+
+The [deployment guide](docs/deployment.md) has complete service, TLS and
+permission examples. In short:
 
 `make install` puts the binary in `$(PREFIX)/bin` (default `/usr/local/bin`)
 and the web assets in `$(PREFIX)/share/crom/web`. The installed binary finds

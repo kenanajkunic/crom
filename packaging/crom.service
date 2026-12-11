@@ -9,7 +9,8 @@ User=crom
 Group=crom
 # Adjust --port and the library paths for your machine. crom reads ROMs from
 # the libraries configured in /etc/crom/libraries.conf or passed with
-# --library; it only writes to the state directory.
+# --library. It keeps its database and saves in /var/lib/crom and writes into
+# a library only when you edit metadata, upload files or sort loose ROMs.
 ExecStart=/usr/local/bin/crom --host 127.0.0.1 --port 8098
 Environment=XDG_STATE_HOME=/var/lib/crom
 Environment=XDG_CONFIG_HOME=/etc/crom

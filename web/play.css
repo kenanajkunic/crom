@@ -812,7 +812,7 @@ body.overview-mode .play-lobby { display: block; padding: 0; }
   grid-template-columns: 236px minmax(0, 1fr);
   gap: 32px;
   align-items: start;
-  padding: 8px 4px 4px;
+  padding: 8px 0 4px;
 }
 body.overview-mode .lobby-cover {
   grid-area: auto;
@@ -1278,6 +1278,24 @@ body.overview-mode .side-toggle {
     width: 100%;
   }
   .overview-fullscreen { margin-left: 0; }
+}
+
+/* Match the library shell: .main is capped at 1380px with a 32px gutter, so
+   the game content occupies the same 1316px box as the library. Below 780px
+   .main switches to a 16px gutter; keep both in step. This comes last so it
+   also replaces the old full-width mobile padding. */
+body.play-page.overview-mode .play-layout {
+  width: calc(100% - 64px);
+  max-width: 1316px;
+  margin: 0 auto;
+  padding: 30px 0 60px;
+}
+@media (max-width: 780px) {
+  body.play-page.overview-mode .play-layout {
+    width: calc(100% - 32px);
+    max-width: none;
+    padding: 22px 0 calc(46px + env(safe-area-inset-bottom));
+  }
 }
 
 /* ---------- apple switches ---------- */

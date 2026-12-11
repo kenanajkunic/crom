@@ -1,0 +1,19 @@
+services:
+  crom:
+    build: .
+    image: crom
+    restart: unless-stopped
+    ports:
+      - "8098:8098"
+    volumes:
+      - ./roms:/roms:ro
+      - crom-state:/state
+      - crom-config:/config
+    environment:
+      # Set a password before exposing the port beyond localhost.
+      # CROM_PASSWORD: change-me
+      TZ: UTC
+
+volumes:
+  crom-state:
+  crom-config:

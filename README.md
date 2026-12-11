@@ -68,6 +68,7 @@ Command-line options:
 --watch[=SECONDS]        rescan when library files change (default 15)
 --no-watch               disable the library watcher
 --allow-remote-writes    permit uploads/scans from non-loopback clients
+--version                print the version and exit
 --help
 ```
 
@@ -319,6 +320,30 @@ counted while the tab is hidden.
 Platform icons live in `web/icons/platforms/` and are covered by
 `web/icons/ATTRIBUTIONS`. Platforms without a shipped icon still use the
 built-in monochrome glyph set.
+
+## Deployment
+
+`make install` puts the binary in `$(PREFIX)/bin` (default `/usr/local/bin`)
+and the web assets in `$(PREFIX)/share/crom/web`. The installed binary finds
+its assets there, next to itself, or under `/usr/local/share/crom` and
+`/usr/share/crom`, so it can be started from any directory. `DESTDIR` is
+honoured for packaging.
+
+**systemd** (Linux): copy `packaging/crom.service` to
+`/etc/systemd/system/`, create a `crom` user that can read your ROM folders,
+adjust the paths, then `systemctl enable --now crom`. The unit keeps state in
+`/var/lib/crom` and configuration in `/etc/crom`.
+
+**launchd** (macOS): copy `packaging/app.crom.server.plist` to
+`~/Library/LaunchAgents/`, replace `CHANGE_ME` with your user name, then
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.crom.server.plist`.
+
+**Docker**: run `make emulatorjs` once so `web/emulatorjs` exists, then
+`docker compose up -d --build`. The compose file mounts `./roms` read-only,
+keeps state and configuration in named volumes, and publishes port 8098. The
+container starts on `0.0.0.0`; set `CROM_PASSWORD` (or keep the published port
+bound to `127.0.0.1`) before exposing it. Without `make emulatorjs` the image
+still works, it just cannot play games in the browser.
 
 ## State and configuration
 

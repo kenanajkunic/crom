@@ -10,7 +10,10 @@ ZLIB_LIBS ?= -lz
 
 SRC = src/server.c src/db.c src/scan.c src/gamelist.c src/platforms.c src/json.c src/util.c src/zip.c src/sha256.c
 
-.PHONY: all run test emulatorjs clean
+PREFIX ?= /usr/local
+DESTDIR ?=
+
+.PHONY: all run test emulatorjs install clean
 
 all: build/crom
 
@@ -28,6 +31,13 @@ test: build/crom
 
 emulatorjs:
 	sh tools/install-emulatorjs.sh --all
+
+install: build/crom
+	install -d "$(DESTDIR)$(PREFIX)/bin"
+	install -m 0755 build/crom "$(DESTDIR)$(PREFIX)/bin/crom"
+	install -d "$(DESTDIR)$(PREFIX)/share/crom/web"
+	cp -R web/. "$(DESTDIR)$(PREFIX)/share/crom/web/"
+	@printf 'installed to %s\n' "$(DESTDIR)$(PREFIX)"
 
 clean:
 	rm -rf build

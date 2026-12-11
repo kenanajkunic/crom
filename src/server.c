@@ -3,6 +3,9 @@
 #include <microhttpd.h>
 
 #include <arpa/inet.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 #include <zlib.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -4633,6 +4636,72 @@ static void stop_server(int signal_number)
     stopping = 1;
 }
 
+/* Where the binary lives, so an installed layout can find its assets. */
+static int executable_path(char *out, size_t capacity)
+{
+#if defined(__APPLE__)
+    uint32_t size = (uint32_t)capacity;
+    if (_NSGetExecutablePath(out, &size) != 0)
+        return 0;
+    char resolved[CROM_PATH_MAX];
+    if (!realpath(out, resolved))
+        return 0;
+    snprintf(out, capacity, "%s", resolved);
+    return 1;
+#else
+    ssize_t length = readlink("/proc/self/exe", out, capacity - 1);
+    if (length <= 0)
+        return 0;
+    out[length] = '\0';
+    return 1;
+#endif
+}
+
+static int web_root_usable(const char *candidate, char *out, size_t capacity)
+{
+    char resolved[CROM_PATH_MAX];
+    if (!realpath(candidate, resolved))
+        return 0;
+    char index[CROM_PATH_MAX];
+    if (snprintf(index, sizeof(index), "%s/index.html", resolved) >=
+        (int)sizeof(index))
+        return 0;
+    if (access(index, R_OK) != 0)
+        return 0;
+    snprintf(out, capacity, "%s", resolved);
+    return 1;
+}
+
+/* Use the configured directory, then the layouts a packaged install creates. */
+static int resolve_web_root(const char *configured, char *out, size_t capacity)
+{
+    if (web_root_usable(configured, out, capacity))
+        return 0;
+    char exe[CROM_PATH_MAX];
+    if (executable_path(exe, sizeof(exe))) {
+        char *slash = strrchr(exe, '/');
+        if (slash)
+            *slash = '\0';
+        char candidate[CROM_PATH_MAX];
+        if (snprintf(candidate, sizeof(candidate), "%s/web", exe) <
+                (int)sizeof(candidate) &&
+            web_root_usable(candidate, out, capacity))
+            return 0;
+        if (snprintf(candidate, sizeof(candidate), "%s/../share/crom/web",
+                     exe) < (int)sizeof(candidate) &&
+            web_root_usable(candidate, out, capacity))
+            return 0;
+    }
+    static const char *fallbacks[] = {
+        "/usr/local/share/crom/web",
+        "/usr/share/crom/web",
+    };
+    for (size_t i = 0; i < sizeof(fallbacks) / sizeof(fallbacks[0]); ++i)
+        if (web_root_usable(fallbacks[i], out, capacity))
+            return 0;
+    return -1;
+}
+
 static void usage(FILE *out)
 {
     fprintf(out,
@@ -4648,6 +4717,7 @@ static void usage(FILE *out)
             "  --watch[=SECONDS]     rescan when library files change (default 15)\n"
             "  --no-watch            disable the library watcher\n"
             "  --allow-remote-writes permit uploads/scans from non-loopback clients\n"
+            "  --version             print the version and exit\n"
             "  --help                show this help\n",
             CROM_VERSION);
 }
@@ -4670,6 +4740,11 @@ int main(int argc, char **argv)
         const char *argument = argv[i];
         if (strcmp(argument, "--help") == 0 || strcmp(argument, "-h") == 0) {
             usage(stdout);
+            return 0;
+        }
+        if (strcmp(argument, "--version") == 0 ||
+            strcmp(argument, "-V") == 0) {
+            printf("crom %s\n", CROM_VERSION);
             return 0;
         } else if (strcmp(argument, "--host") == 0 && i + 1 < argc) {
             host = argv[++i];
@@ -4741,17 +4816,12 @@ int main(int argc, char **argv)
     watch_interval = watch_seconds;
     authentication.enabled = authentication.password[0] != '\0';
 
-    if (!realpath(web_root, web_root_canonical)) {
-        fprintf(stderr, "crom: cannot find web root: %s\n", web_root);
-        return 1;
-    }
-    char index_path[CROM_PATH_MAX];
-    int written = snprintf(index_path, sizeof(index_path), "%s/index.html",
-                           web_root_canonical);
-    if (written < 0 || (size_t)written >= sizeof(index_path) ||
-        access(index_path, R_OK) != 0) {
-        fprintf(stderr, "crom: web/index.html not found; run from the checkout "
-                        "or pass --web-root\n");
+    if (resolve_web_root(web_root, web_root_canonical,
+                         sizeof(web_root_canonical)) != 0) {
+        fprintf(stderr, "crom: cannot find the web assets (looked at %s, next "
+                        "to the binary, /usr/local/share/crom/web and "
+                        "/usr/share/crom/web); run from the checkout or pass "
+                        "--web-root\n", web_root);
         return 1;
     }
 

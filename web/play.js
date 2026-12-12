@@ -806,6 +806,10 @@ async function startEmulator() {
     core === 'dos' || core === 'dosbox_pure') &&
     window.crossOriginIsolated === true;
   window.EJS_defaultOptions = { 'save-state-location': 'browser' };
+  /* EmulatorJS caches ROMs in IndexedDB by the last URL segment only. Every
+     crom ROM URL ends in /rom, so games of the same size would reuse each
+     other's cached data. Keep the cache off; cores are served by crom. */
+  window.EJS_disableDatabases = true;
   if (selectedState) window.EJS_loadStateURL = saveUrl(selectedState);
 
   const script = document.createElement('script');

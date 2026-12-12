@@ -10,6 +10,10 @@ a manual step.
 
 ### Fixed
 
+- The play page no longer reuses another game's cached ROM when two ROMs have
+  the same file size. EmulatorJS cached every download under the last URL
+  segment, which is `/rom` for every game. Browser-side caching is now off;
+  crom already serves cores, BIOS files and ROMs from the server.
 - The systemd unit now points `XDG_STATE_HOME` at `/var/lib` and
   `XDG_CONFIG_HOME` at `/etc`, so crom uses `/var/lib/crom` and `/etc/crom` as
   documented. If you ran the old unit, stop the service and move the contents

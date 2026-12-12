@@ -51,6 +51,7 @@ dist: build/crom
 	cp -R web "build/dist/$(DIST_NAME)/web"
 	cp README.md CHANGELOG.md CONTRIBUTING.md LICENSE THIRD_PARTY_NOTICES.md \
 		logo.svg "build/dist/$(DIST_NAME)/"
+	cp -R screenshots "build/dist/$(DIST_NAME)/screenshots"
 	mkdir -p "build/dist/$(DIST_NAME)/packaging"
 	cp packaging/* "build/dist/$(DIST_NAME)/packaging/"
 	find "build/dist/$(DIST_NAME)" -name .DS_Store -delete

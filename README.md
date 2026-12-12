@@ -14,8 +14,13 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
 </p>
 
+<p align="center">
+  <img src="screenshots/home.jpg" width="880" alt="crom home screen with continue playing and recently added shelves">
+</p>
+
 ## Quick links
 
+- [Screenshots](#screenshots)
 - [Quick start](#quick-start)
 - [Add games](#add-games)
 - [Organize](#organize)
@@ -28,6 +33,14 @@
 - [API](#api)
 - [Build from source](#build-from-source)
 - [License](#license)
+
+## Screenshots
+
+| Library | Game details |
+| --- | --- |
+| <img src="screenshots/library.jpg" width="430" alt="Library grid with platform and status filters"> | <img src="screenshots/game.jpg" width="430" alt="Game page with cover, play button and details"> |
+| **Platforms** | **Playing in the browser** |
+| <img src="screenshots/platforms.jpg" width="430" alt="Platform list with game counts"> | <img src="screenshots/play.jpg" width="430" alt="A Game Boy Color game running in the browser"> |
 
 ## Quick start
 

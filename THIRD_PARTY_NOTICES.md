@@ -23,8 +23,9 @@ AGPL-3.0.
 
 ## Logo
 
-The logo in `logo.svg` uses the `game-controller` icon from
-[Phosphor Icons](https://phosphoricons.com), adapted to the crom palette.
+The logo in `logo.svg`, the in-app brand mark and the favicon use the
+`game-controller` icon from [Phosphor Icons](https://phosphoricons.com),
+adapted to the crom palette.
 
 ```text
 MIT License

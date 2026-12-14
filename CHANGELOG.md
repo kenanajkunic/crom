@@ -8,8 +8,62 @@ a manual step.
 
 ## [Unreleased]
 
+### Changed
+
+- The whole interface now shares one surface language: pill buttons and toggles,
+  consistent input and card radii, one section-head style, larger platform and
+  collection tiles, library filters in the page header, and a left-aligned
+  search field. The README screenshots were refreshed to match.
+- Page names now appear only in the top bar. Home, Library, Platforms,
+  Collections and Search keep a single summary line (game count, filter
+  description or result count) instead of repeating the page name above the
+  content.
+- Pages and filters now live in the URL. Refresh, bookmark or share a filtered
+  library, use the browser's Back and Forward buttons, and get a per-page tab
+  title. A game's Back link returns to the exact page and filters it came from,
+  including a filtered library, search results, platforms or collections.
+- On phones the section links move out of the top bar into a bottom tab bar:
+  one large icon above a small label per section, within thumb reach. The
+  header keeps the brand and the actions, and the active tab is marked for
+  assistive tech.
+- Selecting games is faster: shift-click selects a range, "Select all" covers
+  the whole filtered library, bulk favorite/status updates travel in batches,
+  and the action bar stays on screen while you scroll.
+- A rescan now shows a progress bar with a Cancel button and reports what
+  changed (added, removed, moved, skipped) instead of only the final count.
+- The library toolbar can scope to one library, and a title-sorted library is
+  grouped under A–Z headings with a fixed letter index beside the scrollbar.
+  The index appears while scrolling, magnifies the hovered letter, and supports
+  dragging along it. Home shelves gained scroll arrows.
+- The Play button says when it will resume a save, with a Start fresh action
+  next to it. Saves and states can be downloaded together as one zip.
+- crom is installable from the browser on HTTPS: it ships a web manifest,
+  app icons and a small service worker. Dropping a ROM anywhere on the library
+  opens the upload dialog, and an in-flight upload can be cancelled.
+- Keyboard navigation uses one tab stop per card grid, list and home shelf:
+  arrow keys move between covers, Home/End jump to the ends, Space opens the
+  focused game and F toggles its favorite. The A–Z index is one tab stop with
+  arrow keys. A skip link jumps to the content, and page changes move focus to
+  the page name or the search field.
+- Notifications can be dismissed, pause while hovered or focused, and keep
+  errors on screen longer. Destructive actions use a styled confirmation
+  dialog instead of the browser's native prompt.
+
 ### Fixed
 
+- Search always covers the whole collection. Entering Search from a filtered
+  library no longer carries the platform, status, favorite or library filter
+  into the results.
+
+- Select mode no longer survives navigation: opening Platforms, Collections
+  or Search clears the selection and hides the bulk bar.
+- The library grid is no longer an ARIA live region; result counts are
+  announced instead of re-reading every card after a filter change.
+
+### Fixed
+
+- Selecting games no longer paints a native button background over the cover
+  and hides the title; the selection checkbox now sits on the cover.
 - The play page no longer reuses another game's cached ROM when two ROMs have
   the same file size. EmulatorJS cached every download under the last URL
   segment, which is `/rom` for every game. Browser-side caching is now off;

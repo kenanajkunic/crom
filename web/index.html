@@ -4,19 +4,23 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0d0e10">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="description" content="crom is a small, self-hosted ROM library: browse, play and manage your collection.">
   <title>crom</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/app-192.png">
   <script src="/theme.js"></script>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+  <a class="skip-link" href="#content">Skip to content</a>
   <div class="shell">
     <main class="main">
       <header class="topbar">
         <a class="brand" href="/">
           <span class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 32 32" role="img"><path d="M7 9h18a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4h-3l-3-3H11l-3 3H7a4 4 0 0 1-4-4v-8a4 4 0 0 1 4-4Z"/><circle cx="10.5" cy="17" r="2.6" style="fill: var(--accent)"/><circle cx="21.5" cy="17" r="2.6" style="fill: var(--accent)"/></svg>
+            <svg viewBox="0 0 256 256" role="img"><path d="M176,112H152a8,8,0,0,1,0-16h24a8,8,0,0,1,0,16ZM104,96H96V88a8,8,0,0,0-16,0v8H72a8,8,0,0,0,0,16h8v8a8,8,0,0,0,16,0v-8h8a8,8,0,0,0,0-16ZM241.48,200.65a36,36,0,0,1-54.94,4.81c-.12-.12-.24-.24-.35-.37L146.48,160h-37L69.81,205.09l-.35.37A36.08,36.08,0,0,1,44,216,36,36,0,0,1,8.56,173.75a.68.68,0,0,1,0-.14L24.93,89.52A59.88,59.88,0,0,1,83.89,40H172a60.08,60.08,0,0,1,59,49.25c0,.06,0,.12,0,.18l16.37,84.17a.68.68,0,0,1,0,.14A35.74,35.74,0,0,1,241.48,200.65ZM172,144a44,44,0,0,0,0-88H83.89A43.9,43.9,0,0,0,40.68,92.37l0,.13L24.3,176.59A20,20,0,0,0,58,194.3l41.92-47.59a8,8,0,0,1,6-2.71Zm59.7,32.59-8.74-45A60,60,0,0,1,172,160h-4.2L198,194.31a20.09,20.09,0,0,0,17.46,5.39,20,20,0,0,0,16.23-23.11Z"/></svg>
           </span>
           <span class="brand-text"><strong>crom</strong><small>game library</small></span>
         </a>
@@ -53,69 +57,77 @@
         </div>
       </header>
 
-      <section class="page-head">
-        <div>
-          <p class="eyebrow" id="view-eyebrow">Collection</p>
-          <h1 id="view-title">All games</h1>
-          <p class="view-sub" id="view-sub">Loading your library…</p>
+      <div id="content" tabindex="-1" role="region" aria-label="Page content">
+      <div class="scan-status hidden" id="scan-status" role="status" aria-live="polite">
+        <span class="scan-dot" aria-hidden="true"></span>
+        <span id="scan-status-text">Indexing…</span>
+        <button class="btn tiny ghost" id="scan-cancel" type="button">Cancel</button>
+      </div>
+
+      <section class="page-head" id="page-head">
+        <h1 class="visually-hidden" id="view-title" tabindex="-1">Library</h1>
+        <p class="view-sub" id="view-sub" aria-live="polite" aria-atomic="true">Loading your library…</p>
+        <div class="toolbar" id="toolbar">
+          <div class="toolbar-left" id="filter-chips"></div>
+          <div class="toolbar-right">
+            <label class="select-wrap hidden" id="library-filter-wrap" title="Library">
+              <select id="library-filter" aria-label="Library"></select>
+            </label>
+            <label class="select-wrap" title="Platform">
+              <select id="platform-filter" aria-label="Platform"></select>
+            </label>
+            <label class="select-wrap" title="Status">
+              <select id="status-filter" aria-label="Status">
+                <option value="">All statuses</option>
+                <option value="unplayed">Not played</option>
+                <option value="playing">Playing</option>
+                <option value="completed">Completed</option>
+                <option value="on_hold">On hold</option>
+                <option value="dropped">Dropped</option>
+                <option value="replay">Replay</option>
+              </select>
+            </label>
+            <label class="select-wrap" title="Sort">
+              <select id="sort" aria-label="Sort order">
+                <option value="title">A → Z</option>
+                <option value="added">Recently added</option>
+                <option value="year">Release year</option>
+                <option value="rating">Rating</option>
+                <option value="recent">Recently played</option>
+                <option value="size">Largest</option>
+              </select>
+            </label>
+            <div class="view-toggle" role="group" aria-label="View">
+              <button type="button" id="view-grid" title="Grid view" aria-label="Grid view" class="active">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>
+              </button>
+              <button type="button" id="view-list" title="List view" aria-label="List view">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+              </button>
+            </div>
+          </div>
         </div>
       </section>
+
+      <nav class="jump-bar hidden" id="jump-bar" aria-label="Jump to letter"></nav>
 
       <section class="search-page hidden" id="search-page">
         <label class="search">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 21-4.35-4.35M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"/></svg>
-          <input id="search-input" type="search" placeholder="Search games, systems, or filenames" autocomplete="off" spellcheck="false">
+          <input id="search-input" type="search" placeholder="Search games, systems, or filenames" aria-label="Search games, systems, or filenames" autocomplete="off" spellcheck="false">
           <button class="search-clear hidden" id="search-clear" type="button" aria-label="Clear search">×</button>
           <kbd id="search-kbd">/</kbd>
         </label>
-        <p class="search-hint" id="search-hint">Start typing to search your collection.</p>
+        <p class="search-hint" id="search-hint" aria-live="polite" aria-atomic="true">Start typing to search your collection.</p>
       </section>
 
       <section class="tile-page hidden" id="platforms-page"></section>
       <section class="tile-page hidden" id="collections-page"></section>
 
-      <div class="toolbar" id="toolbar">
-        <div class="toolbar-left" id="filter-chips"></div>
-        <div class="toolbar-right">
-          <label class="select-wrap" title="Platform">
-            <select id="platform-filter" aria-label="Platform"></select>
-          </label>
-          <label class="select-wrap" title="Status">
-            <select id="status-filter" aria-label="Status">
-              <option value="">All statuses</option>
-              <option value="unplayed">Not played</option>
-              <option value="playing">Playing</option>
-              <option value="completed">Completed</option>
-              <option value="on_hold">On hold</option>
-              <option value="dropped">Dropped</option>
-              <option value="replay">Replay</option>
-            </select>
-          </label>
-          <label class="select-wrap" title="Sort">
-            <select id="sort" aria-label="Sort order">
-              <option value="title">A → Z</option>
-              <option value="added">Recently added</option>
-              <option value="year">Release year</option>
-              <option value="rating">Rating</option>
-              <option value="recent">Recently played</option>
-              <option value="size">Largest</option>
-            </select>
-          </label>
-          <div class="view-toggle" role="group" aria-label="View">
-            <button type="button" id="view-grid" title="Grid view" aria-label="Grid view" class="active">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>
-            </button>
-            <button type="button" id="view-list" title="List view" aria-label="List view">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
-            </button>
-          </div>
-        </div>
-      </div>
-
       <div class="bulk-bar hidden" id="bulk-bar" aria-live="polite"></div>
 
-      <section class="home hidden" id="home" aria-live="polite"></section>
-      <section class="grid" id="grid" aria-live="polite"></section>
+      <section class="home hidden" id="home"></section>
+      <section class="grid" id="grid"></section>
       <div class="empty-state hidden" id="empty">
         <div class="empty-glyph" aria-hidden="true">▦</div>
         <h2 id="empty-title">No games yet</h2>
@@ -129,7 +141,15 @@
         <span>crom <span id="version"></span></span>
         <span id="footer-status">your files stay on this machine</span>
       </footer>
+      </div>
     </main>
+  </div>
+
+  <div class="drop-overlay hidden" id="drop-overlay" aria-hidden="true">
+    <div class="drop-overlay-card">
+      <strong>Drop to upload</strong>
+      <span>ROMs are written to the matching platform folder.</span>
+    </div>
   </div>
 
   <div id="modal-root"></div>

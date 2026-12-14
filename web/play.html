@@ -4,9 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0d0e10">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="description" content="Play a game from your crom library in the browser.">
   <title>Play · crom</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/app-192.png">
   <script src="/theme.js"></script>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/play.css">
@@ -60,6 +63,7 @@
             <p class="bios-note hidden" id="lobby-bios"></p>
             <div class="lobby-actions">
               <button class="btn primary lobby-play" id="lobby-play" type="button" disabled>Loading…</button>
+              <button class="btn lobby-fresh hidden" id="lobby-fresh" type="button">Start fresh</button>
               <button class="btn lobby-favorite" id="lobby-favorite" type="button">
                 <span aria-hidden="true">★</span>
                 <span class="label">Favorite</span>

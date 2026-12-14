@@ -45,6 +45,129 @@ function el(tag, className, text) {
   return node;
 }
 
+/* The player page has no shared modal helpers, so this is the small confirm
+   dialog it uses instead of window.confirm. */
+function confirmDialog({
+  title = 'Confirm',
+  message = '',
+  confirmLabel = 'Confirm',
+  danger = false,
+} = {}) {
+  return new Promise((resolve) => {
+    const previous = document.activeElement;
+    let settled = false;
+    const wrap = el('div', 'modal-wrap');
+    wrap.setAttribute('role', 'dialog');
+    wrap.setAttribute('aria-modal', 'true');
+    const modal = el('div', 'modal');
+    const head = el('div', 'modal-head');
+    const headText = el('div');
+    const heading = el('h2', '', title);
+    heading.id = 'confirm-title';
+    headText.append(heading);
+    if (message) headText.append(el('p', '', message));
+    head.append(headText);
+    const close = el('button', 'icon-btn', '×');
+    close.type = 'button';
+    close.setAttribute('aria-label', 'Close');
+    head.append(close);
+    const body = el('div', 'modal-body');
+    const foot = el('div', 'modal-foot');
+    const cancel = el('button', 'btn ghost', 'Cancel');
+    cancel.type = 'button';
+    const confirm = el('button',
+      `btn ${danger ? 'danger' : 'primary'}`, confirmLabel);
+    confirm.type = 'button';
+    foot.append(cancel, confirm);
+    modal.append(head, body, foot);
+    wrap.append(modal);
+    wrap.setAttribute('aria-labelledby', heading.id);
+    document.body.append(wrap);
+
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener('keydown', onKey, true);
+      wrap.remove();
+      if (previous && previous.isConnected) {
+        previous.focus();
+      } else {
+        const close = $('#saves-close');
+        if (close && close.offsetParent !== null) close.focus();
+        else $('#saves-toggle')?.focus();
+      }
+      resolve(value);
+    };
+    const onKey = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(false);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusable = Array.from(wrap.querySelectorAll(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      )).filter((node) => !node.disabled && node.offsetParent !== null);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    close.addEventListener('click', () => finish(false));
+    cancel.addEventListener('click', () => finish(false));
+    confirm.addEventListener('click', () => finish(true));
+    wrap.addEventListener('click', (event) => {
+      if (event.target === wrap) finish(false);
+    });
+    document.addEventListener('keydown', onKey, true);
+    confirm.focus();
+  });
+}
+
+/* Send the game page's Back link to wherever the player came from. The
+   referrer covers a normal card click; sessionStorage covers a reload, where
+   the referrer is the game page itself. */
+const RETURN_KEY = 'crom.library-return';
+
+function setBackLink() {
+  const back = $('.play-back');
+  if (!back) return;
+  let target = '/';
+  const usable = (url) =>
+    url.origin === window.location.origin &&
+    url.pathname.startsWith('/') &&
+    !url.pathname.startsWith('//') &&
+    url.pathname !== window.location.pathname &&
+    !url.pathname.startsWith('/play/');
+  try {
+    if (document.referrer) {
+      const referrer = new URL(document.referrer);
+      if (usable(referrer))
+        target = `${referrer.pathname}${referrer.search}`;
+    }
+    if (target === '/') {
+      const raw = sessionStorage.getItem(RETURN_KEY);
+      if (raw) {
+        const saved = JSON.parse(raw);
+        if (saved && saved.url) {
+          const url = new URL(saved.url, window.location.origin);
+          if (usable(url))
+            target = `${url.pathname}${url.search}`;
+        }
+      }
+    }
+  } catch (_) { /* referrer/storage can be unavailable */ }
+  back.href = target;
+  back.title = 'Back';
+}
+
 /* Cover art fades in once decoded; the container already has the media
    background, so there is no flash of a white box. */
 function mediaImage(src) {
@@ -59,14 +182,37 @@ function mediaImage(src) {
 }
 
 function toast(message, type = '') {
-  const node = el('div', `toast ${type}`.trim(), message);
-  $('#toasts').append(node);
-  setTimeout(() => {
-    node.style.transition = 'opacity .25s, transform .25s';
-    node.style.opacity = '0';
-    node.style.transform = 'translateY(6px)';
+  const node = el('div', `toast ${type}`.trim());
+  node.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  const text = el('span', 'toast-text', message);
+  const close = el('button', 'toast-close', '×');
+  close.type = 'button';
+  close.setAttribute('aria-label', 'Dismiss notification');
+  node.append(text, close);
+
+  const duration = type === 'error' ? 7000 : 4000;
+  let timer = 0;
+  let leaving = false;
+  const remove = () => {
+    if (leaving) return;
+    leaving = true;
+    clearTimeout(timer);
+    node.classList.add('leaving');
     setTimeout(() => node.remove(), 260);
-  }, 3600);
+  };
+  const start = () => {
+    clearTimeout(timer);
+    timer = setTimeout(remove, duration);
+  };
+  close.addEventListener('click', remove);
+  node.addEventListener('pointerenter', () => clearTimeout(timer));
+  node.addEventListener('pointerleave', start);
+  node.addEventListener('focusin', () => clearTimeout(timer));
+  node.addEventListener('focusout', (event) => {
+    if (!node.contains(event.relatedTarget)) start();
+  });
+  $('#toasts').append(node);
+  start();
 }
 
 function formatSize(bytes) {
@@ -293,6 +439,7 @@ function renderLobbyChoice(kind) {
     const asset = assets.find((save) => save.filename === select.value) || null;
     if (kind === 'save') status.selectedSave = asset;
     else status.selectedState = asset;
+    syncPlayAction();
   };
 }
 
@@ -401,19 +548,35 @@ function renderLobby() {
   renderLobbyChoice('state');
   renderLobbyAdvanced();
   $('#lobby-fullscreen').checked = status.fullscreenOnPlay;
+  syncPlayAction();
+  $('#sync-now').disabled = true;
+}
+
+/* The Play button says whether it resumes a save/state; Start fresh clears
+   both picks and begins a clean run. */
+function syncPlayAction() {
+  const game = status.game;
+  const play = $('#lobby-play');
+  if (!game || !play) return;
   const core = status.core || game.core;
   const playable = status.config.emulatorjs && Boolean(core);
-  const play = $('#lobby-play');
+  const resume = status.selectedState || status.selectedSave;
   play.disabled = !playable;
   play.textContent = status.config.emulatorjs
-    ? (core ? '▶ Play' : 'No emulator for this platform')
+    ? (core ? (resume ? '▶ Resume' : '▶ Play') : 'No emulator for this platform')
     : 'EmulatorJS not installed';
   play.title = playable
-    ? 'Start the emulator'
+    ? (resume
+      ? `Resume ${resume.kind === 'state' ? 'state' : 'save'} from ${formatDate(resume.updatedAt)}`
+      : 'Start the emulator')
     : (status.config.emulatorjs
       ? 'No core is mapped for this platform'
       : 'Install EmulatorJS to play in the browser');
-  $('#sync-now').disabled = true;
+  const fresh = $('#lobby-fresh');
+  if (fresh) {
+    fresh.classList.toggle('hidden', !resume);
+    fresh.disabled = !playable;
+  }
 }
 
 /* ---------- overview tabs ---------- */
@@ -653,6 +816,10 @@ function renderSaves() {
     list.append(el('p', 'side-note', 'No saves yet. Saves and states you create in the player are mirrored here.'));
     return;
   }
+  const zip = el('a', 'side-zip-all', 'Download all saves');
+  zip.href = `/api/games/${gameId}/saves.zip`;
+  zip.title = 'Download every save and state for this game as a zip';
+  list.append(zip);
   for (const save of saves) {
     const row = el('div', 'side-save');
     row.append(el('span', `kind ${save.kind}`, save.kind === 'state' ? 'state' : 'save'));
@@ -994,7 +1161,11 @@ function applySaveBytes(save, bytes) {
 
 async function restoreSave(save) {
   if (save.kind === 'state' && save.core && save.core !== status.core &&
-      !confirm(`This state was created with ${save.core}. Load it with ${status.core} anyway?`))
+      !(await confirmDialog({
+        title: 'Load save state',
+        message: `This state was created with ${save.core}. Load it with ${status.core} anyway?`,
+        confirmLabel: 'Load',
+      })))
     return;
   try {
     const response = await fetch(saveUrl(save), { credentials: 'same-origin' });
@@ -1053,8 +1224,11 @@ async function toggleSaveHistory(save, row) {
 }
 
 async function restoreSaveVersion(save, version) {
-  if (!confirm(`Restore the version from ${formatDate(version.version)}? The current file is kept in history.`))
-    return;
+  if (!(await confirmDialog({
+    title: 'Restore version',
+    message: `Restore the version from ${formatDate(version.version)}? The current file is kept in history.`,
+    confirmLabel: 'Restore',
+  }))) return;
   try {
     await api(`${saveUrl(save)}?restore=${version.version}`, { method: 'POST' });
     await refreshSaves();
@@ -1072,11 +1246,19 @@ async function restoreSaveVersion(save, version) {
 }
 
 async function deleteSave(save) {
-  if (!confirm(`Delete ${save.filename}?`)) return;
+  if (!(await confirmDialog({
+    title: 'Delete save',
+    message: `Delete ${save.filename}?`,
+    confirmLabel: 'Delete',
+    danger: true,
+  }))) return;
   try {
     await api(saveUrl(save), { method: 'DELETE' });
     toast('Save deleted', 'success');
     await refreshSaves();
+    const close = $('#saves-close');
+    if (close && close.offsetParent !== null) close.focus();
+    else $('#saves-toggle')?.focus();
   } catch (error) {
     toast(error.message, 'error');
   }
@@ -1185,6 +1367,14 @@ function bindEvents() {
     else toast('Autosave disabled');
   });
   $('#lobby-play').addEventListener('click', beginPlay);
+  $('#lobby-fresh').addEventListener('click', () => {
+    status.selectedSave = null;
+    status.selectedState = null;
+    renderLobbyChoice('save');
+    renderLobbyChoice('state');
+    syncPlayAction();
+    beginPlay();
+  });
   $('#lobby-favorite').addEventListener('click', toggleLobbyFavorite);
   $('#lobby-edit').addEventListener('click', (event) => {
     if (status.config.writes) return;
@@ -1243,6 +1433,7 @@ async function markPlayed() {
 
 async function init() {
   bindEvents();
+  setBackLink();
   if (!gameId) {
     showMessage('error', 'This player URL is missing a game id.');
     return;

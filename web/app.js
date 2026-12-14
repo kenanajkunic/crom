@@ -17,6 +17,9 @@ const state = {
   artStamp: 0,
   selectMode: false,
   selected: new Set(),
+  lastSelectedIndex: -1,
+  cardFocusId: null,
+  bulkBusy: false,
   extensionMap: new Map(),
   page: 'home',
   view: (() => {
@@ -36,6 +39,9 @@ const STATUS_LABELS = {
   dropped: 'Dropped',
   replay: 'Replay',
 };
+
+const URL_PAGES = ['home', 'library', 'platforms', 'collections', 'search'];
+const URL_SORTS = ['title', 'added', 'year', 'rating', 'recent', 'size'];
 
 const SHORT_PLATFORM = {
   nes: 'NES', snes: 'SNES', n64: 'N64', gc: 'GC', wii: 'WII', wiiu: 'WIIU',
@@ -65,6 +71,20 @@ function el(tag, className, text) {
   if (className) node.className = className;
   if (text !== undefined && text !== null) node.textContent = text;
   return node;
+}
+
+function btn(className, label, onClick) {
+  const node = el('button', className, label);
+  node.type = 'button';
+  if (onClick) node.addEventListener('click', onClick);
+  return node;
+}
+
+function fieldRow(label, control, hint) {
+  const row = el('div', 'form-row');
+  row.append(el('label', '', label), control);
+  if (hint) row.append(hint);
+  return row;
 }
 
 /* Lazy, async-decoded image with an optional fade once it is ready. The fade
@@ -204,15 +224,6 @@ function gradientIndex(slug) {
 
 function gradientClass(slug) {
   return `grad-${gradientIndex(slug)}`;
-}
-
-function gradientColors(slug) {
-  const palettes = [
-    ['#2a3f66', '#111827'], ['#4f2c62', '#171021'], ['#5a3130', '#1e1212'],
-    ['#1f4d46', '#0d1917'], ['#57451f', '#1c160b'], ['#284a68', '#0e1822'],
-    ['#493a61', '#15111f'], ['#3b4d25', '#12180c'],
-  ];
-  return palettes[gradientIndex(slug)];
 }
 
 function platformName(slug) {
@@ -849,35 +860,40 @@ function formatDate(seconds) {
   });
 }
 
-function formatDuration(seconds) {
-  const total = Math.round(seconds || 0);
-  if (total <= 0) return '';
-  if (total < 60) return '<1m';
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.round((total % 3600) / 60);
-  if (hours && minutes) return `${hours}h ${minutes}m`;
-  if (hours) return `${hours}h`;
-  return `${minutes}m`;
-}
-
-function formatDateTime(seconds) {
-  if (!seconds) return '';
-  return new Date(seconds * 1000).toLocaleString(UI_LOCALE, {
-    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
-    hour12: false,
-  });
-}
-
-function toast(message, type = '') {
-  const node = el('div', `toast ${type}`.trim(), message);
+function toast(message, type = '', options = {}) {
+  const node = el('div', `toast ${type}`.trim());
   node.setAttribute('role', type === 'error' ? 'alert' : 'status');
-  $('#toasts').append(node);
-  setTimeout(() => {
-    node.style.transition = 'opacity .25s, transform .25s';
-    node.style.opacity = '0';
-    node.style.transform = 'translateY(6px)';
+  const text = el('span', 'toast-text', message);
+  const close = btn('toast-close', '×');
+  close.setAttribute('aria-label', 'Dismiss notification');
+  node.append(text, close);
+
+  const duration = options.duration ?? (type === 'error' ? 7000 : 4000);
+  let timer = 0;
+  let leaving = false;
+  const remove = () => {
+    if (leaving) return;
+    leaving = true;
+    clearTimeout(timer);
+    node.classList.add('leaving');
     setTimeout(() => node.remove(), 260);
-  }, 3200);
+  };
+  const start = () => {
+    if (!duration) return;
+    clearTimeout(timer);
+    timer = setTimeout(remove, duration);
+  };
+  close.addEventListener('click', remove);
+  /* Reading a long error should not race a timer. */
+  node.addEventListener('pointerenter', () => clearTimeout(timer));
+  node.addEventListener('pointerleave', start);
+  node.addEventListener('focusin', () => clearTimeout(timer));
+  node.addEventListener('focusout', (event) => {
+    if (!node.contains(event.relatedTarget)) start();
+  });
+  $('#toasts').append(node);
+  start();
+  return { dismiss: remove, node };
 }
 
 async function api(path, options = {}) {
@@ -915,6 +931,7 @@ async function fetchAllGames() {
 /* ---------- data loading ---------- */
 
 async function loadAll() {
+  readUrl();
   try {
     const [config, platforms, libraries] = await Promise.all([
       api('/api/config'),
@@ -927,6 +944,8 @@ async function loadAll() {
     state.favorites = platforms.favorites || 0;
     state.playing = platforms.playing || 0;
     state.libraries = libraries || [];
+    validateFilters();
+    syncUrl('replace');
     indexPlatformExtensions();
     $('#version').textContent = config.version || '';
     $('#footer-status').textContent = config.emulatorjs
@@ -935,9 +954,24 @@ async function loadAll() {
     const returning = restoreLibrary();
     renderNav();
     renderStats();
+    renderLibraryFilter();
+    syncFilterControls();
     if (state.page === 'home') {
       await renderHome();
+    } else if (state.page === 'platforms') {
+      renderPlatformsPage();
+      animateView($('#platforms-page'));
+    } else if (state.page === 'collections') {
+      await renderCollectionsPage();
+      animateView($('#collections-page'));
     } else if (state.page === 'search') {
+      /* Search is collection-wide; ignore filters carried by an old link. */
+      state.filters.platform = '';
+      state.filters.status = '';
+      state.filters.favorite = false;
+      state.filters.sort = 'title';
+      state.filters.library = 0;
+      renderLibraryFilter();
       const input = $('#search-input');
       if (input) input.value = state.filters.q || '';
       syncSearchClear();
@@ -951,16 +985,19 @@ async function loadAll() {
         showSearchChrome();
         renderHead();
       }
-      if (returning && returning.scroll)
-        requestAnimationFrame(() => window.scrollTo(0, returning.scroll));
     } else {
       await loadGames(true);
-      if (returning && returning.scroll)
-        requestAnimationFrame(() => window.scrollTo(0, returning.scroll));
+    }
+    if (returning && returning.scroll)
+      requestAnimationFrame(() => window.scrollTo(0, returning.scroll));
+    if (returning) {
+      syncPageHead();
+      focusPage();
     }
   } catch (error) {
     toast(error.message, 'error');
     $('#view-sub').textContent = 'Could not connect to the crom server.';
+    $('#page-head').classList.remove('hidden');
   }
   await openEditorFromUrl();
 }
@@ -998,10 +1035,41 @@ async function refreshCounts() {
     state.favorites = platforms.favorites || 0;
     state.playing = platforms.playing || 0;
     state.libraries = libraries || [];
+    validateFilters();
     indexPlatformExtensions();
     renderNav();
     renderStats();
+    renderLibraryFilter();
+    syncUrl('replace');
   } catch (_) { /* non-critical */ }
+}
+
+function libraryName(id) {
+  const library = state.libraries.find((entry) => entry.id === Number(id));
+  return library ? library.name : '';
+}
+
+function renderLibraryFilter() {
+  const wrap = $('#library-filter-wrap');
+  const select = $('#library-filter');
+  if (!wrap || !select) return;
+  const libraries = state.libraries || [];
+  const show = libraries.length > 1;
+  wrap.classList.toggle('hidden', !show);
+  if (!show) {
+    select.replaceChildren();
+    return;
+  }
+  select.replaceChildren();
+  const all = el('option', '', 'All libraries');
+  all.value = '0';
+  select.append(all);
+  for (const library of libraries) {
+    const option = el('option', '', library.name);
+    option.value = String(library.id);
+    select.append(option);
+  }
+  select.value = String(state.filters.library || 0);
 }
 
 function filterParams(reset) {
@@ -1018,6 +1086,83 @@ function filterParams(reset) {
   return params;
 }
 
+/* Read the page and filters from the address bar. A bare link falls back to
+   the page implied by its parameters, so older links keep working. */
+function readUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const requested = params.get('page');
+  const hasFilters = ['platform', 'status', 'favorite', 'library', 'sort']
+    .some((key) => params.has(key));
+  let page = URL_PAGES.includes(requested) ? requested : null;
+  if (!page) page = params.has('q') ? 'search' : hasFilters ? 'library' : 'home';
+  state.page = page;
+  state.filters.platform = params.get('platform') || '';
+  const status = params.get('status') || '';
+  state.filters.status =
+    Object.prototype.hasOwnProperty.call(STATUS_LABELS, status) ? status : '';
+  state.filters.favorite = params.get('favorite') === '1';
+  state.filters.library = Math.max(0, Math.trunc(Number(params.get('library')) || 0));
+  const sort = params.get('sort');
+  state.filters.sort = URL_SORTS.includes(sort) ? sort : 'title';
+  state.filters.q = page === 'search' ? (params.get('q') || '') : '';
+}
+
+/* Keep the address bar in step with the visible page. Page changes push a
+   history entry; typing in search and background refreshes replace it. */
+function syncUrl(mode = 'replace') {
+  const params = new URLSearchParams();
+  if (state.page !== 'home') params.set('page', state.page);
+  if (state.page === 'search') {
+    if (state.filters.q) params.set('q', state.filters.q);
+  } else if (state.page === 'library') {
+    if (state.filters.platform) params.set('platform', state.filters.platform);
+    if (state.filters.status) params.set('status', state.filters.status);
+    if (state.filters.favorite) params.set('favorite', '1');
+    if (state.filters.library)
+      params.set('library', String(state.filters.library));
+    if (state.filters.sort && state.filters.sort !== 'title')
+      params.set('sort', state.filters.sort);
+  }
+  /* The metadata editor link is consumed after load; keep it until then. */
+  const edit = new URLSearchParams(window.location.search).get('edit');
+  if (edit) params.set('edit', edit);
+  const query = params.toString();
+  const url = query ? `/?${query}` : '/';
+  if (`${window.location.pathname}${window.location.search}` === url) return;
+  try {
+    if (mode === 'push') history.pushState(null, '', url);
+    else history.replaceState(null, '', url);
+  } catch (_) { /* history can be unavailable in some embeds */ }
+}
+
+function syncFilterControls() {
+  const sort = $('#sort');
+  if (sort) sort.value = state.filters.sort || 'title';
+  const status = $('#status-filter');
+  if (status) status.value = state.filters.status || '';
+  const platform = $('#platform-filter');
+  if (platform) platform.value = state.filters.platform || '';
+  const library = $('#library-filter');
+  if (library) library.value = String(state.filters.library || 0);
+  const search = $('#search-input');
+  if (search)
+    search.value = state.page === 'search' ? (state.filters.q || '') : '';
+}
+
+/* A bookmark can outlive a library or a platform. Drop filters that no
+   longer resolve instead of showing an empty library. */
+function validateFilters() {
+  if (state.platforms.length &&
+      state.filters.platform &&
+      !state.platforms.some((platform) =>
+        platform.slug === state.filters.platform && platform.count > 0))
+    state.filters.platform = '';
+  if (state.libraries.length &&
+      state.filters.library &&
+      !state.libraries.some((library) => library.id === state.filters.library))
+    state.filters.library = 0;
+}
+
 /* Live search: every keystroke can start a request, but only the newest one
    is allowed to render, and a superseded request is aborted. */
 let gridRequest = 0;
@@ -1025,9 +1170,29 @@ let gridController = null;
 let gridLoadingMore = false;
 let animateGridNext = false;
 
+/* The grouped library needs the whole title-sorted set so every heading has
+   its games. Fetch in 1,000-game pages (the server's page cap) and stop at
+   the requested ceiling. */
+async function fetchAllMatching(limit = 10000, signal) {
+  const params = filterParams(true);
+  const games = [];
+  let total = 0;
+  for (let offset = 0; offset < limit; offset += 1000) {
+    params.set('limit', '1000');
+    params.set('offset', String(offset));
+    const data = await api(`/api/games?${queryString(params)}`, { signal });
+    const batch = data.games || [];
+    total = Number(data.total) || 0;
+    games.push(...batch);
+    if (!batch.length || games.length >= total) break;
+  }
+  return { games, total };
+}
+
 async function loadGames(reset = true) {
   /* A fresh load wins; pagination waits for it and never runs twice. */
   if (!reset && (gridController || gridLoadingMore)) return;
+  if (reset) state.cardFocusId = null;
   if (!reset) gridLoadingMore = true;
   const request = ++gridRequest;
   if (reset) {
@@ -1044,8 +1209,10 @@ async function loadGames(reset = true) {
     if (!$('#grid').childElementCount) showGridSkeleton();
   }
   try {
-    const data = await api(`/api/games?${queryString(filterParams(reset))}`,
-      { signal });
+    const sectioned = reset && isSectioned();
+    const data = sectioned
+      ? await fetchAllMatching(10000, signal)
+      : await api(`/api/games?${queryString(filterParams(reset))}`, { signal });
     if (request !== gridRequest) return;
     state.total = data.total;
     state.games = reset ? data.games : state.games.concat(data.games);
@@ -1068,20 +1235,6 @@ async function loadGames(reset = true) {
 
 /* ---------- header / nav ---------- */
 
-function activeView() {
-  const { platform, favorite, status, sort } = state.filters;
-  if (favorite) return { title: 'Favorites', eyebrow: 'Collection' };
-  if (platform) return { title: platformName(platform), eyebrow: 'Platform' };
-  if (status) {
-    return {
-      title: status === 'playing' ? 'Playing now' : (STATUS_LABELS[status] || status),
-      eyebrow: 'Status',
-    };
-  }
-  if (sort === 'recent') return { title: 'Recently played', eyebrow: 'Collection' };
-  return { title: 'Library', eyebrow: 'Collection' };
-}
-
 function renderQuickStats(total) {
   const quick = $('#quick-stats');
   if (!quick) return;
@@ -1101,12 +1254,11 @@ function renderQuickStats(total) {
 }
 
 function renderHomeHead() {
+  syncPageHead();
   const total = typeof state.platformsTotal === 'number'
     ? state.platformsTotal
     : state.total;
   const known = state.platforms.filter((p) => p.count > 0).length;
-  $('#view-title').textContent = 'Home';
-  $('#view-eyebrow').textContent = 'Collection';
   $('#view-sub').textContent =
     `${Number(total || 0).toLocaleString(UI_LOCALE)} ` +
     `${total === 1 ? 'game' : 'games'} across ` +
@@ -1114,52 +1266,358 @@ function renderHomeHead() {
   renderQuickStats(total);
 }
 
+function syncPageHead() {
+  const titles = {
+    home: 'Home',
+    platforms: 'Platforms',
+    collections: 'Collections',
+    search: 'Search',
+  };
+  let label = titles[state.page];
+  if (!label) {
+    const { favorite, platform, status, sort } = state.filters;
+    if (favorite) label = 'Favorites';
+    else if (platform) label = platformName(platform);
+    else if (status)
+      label = status === 'playing' ? 'Playing now' : (STATUS_LABELS[status] || status);
+    else if (sort === 'recent') label = 'Recently played';
+    else label = 'Library';
+  }
+  const title = $('#view-title');
+  if (title) title.textContent = label;
+  document.title = label === 'Home' ? 'crom' : `${label} · crom`;
+  const head = $('#page-head');
+  if (head) head.classList.toggle('hidden', state.page === 'search');
+  renderJumpBar();
+}
+
+/* Move focus to the new page's name (or the search field) so screen readers
+   and keyboard users land in the content, not back at the top bar. */
+function focusPage() {
+  if (state.page === 'search') {
+    const input = $('#search-input');
+    if (input) input.focus({ preventScroll: true });
+    return;
+  }
+  const heading = $('#view-title');
+  if (heading) heading.focus({ preventScroll: true });
+}
+
 function renderHead() {
+  renderHeadContent();
+}
+
+function renderHeadContent() {
+  syncPageHead();
   if (state.page === 'home') {
     renderHomeHead();
     return;
   }
   if (state.page === 'platforms') {
     const known = state.platforms.filter((platform) => platform.count > 0).length;
-    $('#view-title').textContent = 'Platforms';
-    $('#view-eyebrow').textContent = 'Library';
     $('#view-sub').textContent =
       `${known} ${known === 1 ? 'system' : 'systems'}`;
     return;
   }
   if (state.page === 'collections') {
-    $('#view-title').textContent = 'Collections';
-    $('#view-eyebrow').textContent = 'Library';
     $('#view-sub').textContent = 'Smart shelves from your play history';
     return;
   }
   if (state.page === 'search') {
     const query = state.filters.q || '';
-    $('#view-title').textContent = 'Search';
-    $('#view-eyebrow').textContent = 'Library';
-    $('#view-sub').textContent = query
-      ? `${state.total.toLocaleString(UI_LOCALE)} ` +
-        `${state.total === 1 ? 'result' : 'results'} for “${query}”`
-      : 'Search by title or filename';
     const hint = $('#search-hint');
     if (hint) {
-      hint.textContent = 'Start typing to search your collection.';
-      hint.classList.toggle('hidden', Boolean(query));
+      hint.textContent = query
+        ? `${state.total.toLocaleString(UI_LOCALE)} ` +
+          `${state.total === 1 ? 'result' : 'results'} for “${query}”`
+        : 'Start typing to search your collection.';
     }
     return;
   }
-  const view = activeView();
-  $('#view-title').textContent = view.title;
-  $('#view-eyebrow').textContent = view.eyebrow;
   const count = state.total;
   const parts = [`${count.toLocaleString(UI_LOCALE)} ${count === 1 ? 'game' : 'games'}`];
   if (state.filters.q) parts.push(`matching “${state.filters.q}”`);
   if (state.filters.platform) parts.push(`on ${platformName(state.filters.platform)}`);
   if (state.filters.favorite) parts.push('in your favorites');
+  if (state.filters.library) {
+    const name = libraryName(state.filters.library);
+    if (name) parts.push(`in ${name}`);
+  }
   if (state.filters.status)
     parts.push(STATUS_LABELS[state.filters.status] || state.filters.status);
   $('#view-sub').textContent = parts.join(' ');
   renderQuickStats(count);
+}
+
+/* The letter index is a fixed strip beside the scrollbar. Clicking a letter
+   scrolls to that section instead of filtering, so the whole A–Z library
+   stays in one view. */
+function isSectioned() {
+  return state.page === 'library' && state.filters.sort === 'title';
+}
+
+/* Match the database's sort title: lowercase, move trailing ", The" and
+   drop a leading article, so headings agree with the A–Z order. */
+function sortKey(title) {
+  let key = String(title || '').toLowerCase();
+  key = key.replace(/,\s*(the|an|a)$/, '');
+  key = key.replace(/^(the|an|a)\s+/, '');
+  return key.trim();
+}
+
+function letterFor(game) {
+  const first = sortKey(game.title).charAt(0).toUpperCase();
+  return /[A-Z]/.test(first) ? first : '#';
+}
+
+function groupByLetter(games) {
+  const groups = new Map();
+  for (const game of games) {
+    const letter = letterFor(game);
+    if (!groups.has(letter)) groups.set(letter, []);
+    groups.get(letter).push(game);
+  }
+  return Array.from(groups.entries());
+}
+
+function letterHeading(letter, count, tag = 'h2') {
+  const heading = el(tag, 'letter-heading');
+  heading.id = `letter-${letter === '#' ? 'other' : letter}`;
+  heading.dataset.letter = letter;
+  heading.tabIndex = -1;
+  heading.append(document.createTextNode(letter));
+  heading.append(el('span', '', Number(count).toLocaleString(UI_LOCALE)));
+  return heading;
+}
+
+/* The index stays out of the way until the page scrolls or the pointer
+   reaches the edge, like the alphabet index in Contacts. */
+let jumpTimer = 0;
+let jumpScrubbing = false;
+let jumpScrubLetter = null;
+
+function showJump(hold = 1200) {
+  const bar = $('#jump-bar');
+  if (!bar || bar.classList.contains('hidden')) return;
+  bar.classList.add('is-visible');
+  clearTimeout(jumpTimer);
+  if (hold <= 0) return;
+  jumpTimer = setTimeout(() => {
+    if (jumpScrubbing) return;
+    if (bar.matches(':hover') || bar.contains(document.activeElement)) return;
+    bar.classList.remove('is-visible');
+    clearJumpPreview();
+  }, hold);
+}
+
+function setJumpPreview(letter) {
+  const preview = $('#jump-preview');
+  if (!preview) return;
+  preview.textContent = letter;
+  preview.classList.add('show');
+}
+
+function clearJumpPreview() {
+  const preview = $('#jump-preview');
+  if (preview) preview.classList.remove('show');
+}
+
+/* One tab stop for the whole index; arrows walk the letters. */
+function setIndexRoving(letter) {
+  const bar = $('#jump-bar');
+  if (!bar) return;
+  const buttons = Array.from(bar.querySelectorAll('.jump-letter'));
+  let chosen = null;
+  for (const button of buttons) {
+    const on = button.dataset.letter === letter && !button.disabled;
+    if (on) chosen = button;
+    button.tabIndex = on ? 0 : -1;
+  }
+  if (chosen) return;
+  const first = buttons.find((button) => !button.disabled);
+  if (first) first.tabIndex = 0;
+}
+
+function activateJumpLetter(letter) {
+  jumpToLetter(letter);
+  showJump(1400);
+  setJumpPreview(letter);
+  setTimeout(clearJumpPreview, 700);
+}
+
+function renderJumpBar() {
+  const bar = $('#jump-bar');
+  if (!bar) return;
+  const show = isSectioned() && state.games.length > 0;
+  bar.classList.toggle('hidden', !show);
+  document.body.classList.toggle('has-jump', show);
+  if (!show) {
+    bar.classList.remove('is-visible');
+    clearJumpPreview();
+    bar.replaceChildren();
+    return;
+  }
+  const present = new Set(state.games.map(letterFor));
+  bar.replaceChildren();
+  if (present.has('#')) {
+    const button = btn('jump-letter', '#');
+    button.dataset.letter = '#';
+    button.setAttribute('aria-label', 'Jump to numbers and symbols');
+    button.addEventListener('click', () => activateJumpLetter('#'));
+    bar.append(button);
+  }
+  for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+    const button = btn('jump-letter', letter);
+    button.dataset.letter = letter;
+    button.setAttribute('aria-label', `Jump to ${letter}`);
+    if (!present.has(letter)) {
+      button.classList.add('empty');
+      button.disabled = true;
+    } else {
+      button.addEventListener('click', () => activateJumpLetter(letter));
+    }
+    bar.append(button);
+  }
+  const preview = el('span', 'jump-preview');
+  preview.id = 'jump-preview';
+  preview.setAttribute('aria-hidden', 'true');
+  bar.append(preview);
+  const first = bar.querySelector('.jump-letter:not(:disabled)');
+  if (first) setIndexRoving(first.dataset.letter);
+  requestAnimationFrame(updateJumpActive);
+}
+
+function jumpToLetter(letter) {
+  const target = document.getElementById(
+    `letter-${letter === '#' ? 'other' : letter}`);
+  if (!target) return;
+  /* Jump instantly: a long smooth scroll can be thrown off by images above
+     settling into their justified rows while the animation runs. */
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ behavior: 'auto', block: 'start' });
+  setFirstInSection(target);
+  const bar = $('#jump-bar');
+  if (!bar) return;
+  for (const button of bar.querySelectorAll('.jump-letter')) {
+    const on = button.dataset.letter === letter;
+    button.classList.toggle('active', on);
+    if (on) button.setAttribute('aria-current', 'true');
+    else button.removeAttribute('aria-current');
+  }
+}
+
+function updateJumpActive() {
+  const bar = $('#jump-bar');
+  if (!bar || bar.classList.contains('hidden')) return;
+  const headings = Array.from(
+    document.querySelectorAll('#grid .letter-heading[data-letter]'));
+  if (!headings.length) return;
+  const offset = window.innerWidth <= 780 ? 70 : 84;
+  let active = headings[0].dataset.letter;
+  for (const heading of headings) {
+    if (heading.getBoundingClientRect().top <= offset + 2)
+      active = heading.dataset.letter;
+    else break;
+  }
+  if (window.innerHeight + window.scrollY >=
+      document.documentElement.scrollHeight - 2)
+    active = headings[headings.length - 1].dataset.letter;
+  for (const button of bar.querySelectorAll('.jump-letter')) {
+    const on = button.dataset.letter === active;
+    button.classList.toggle('active', on);
+    if (on) button.setAttribute('aria-current', 'true');
+    else button.removeAttribute('aria-current');
+  }
+  const focused = bar.contains(document.activeElement)
+    ? document.activeElement.closest?.('.jump-letter')?.dataset.letter
+    : null;
+  setIndexRoving(focused || active);
+}
+
+function bindJumpIndex() {
+  const bar = $('#jump-bar');
+  if (!bar) return;
+  bar.addEventListener('pointerenter', () => showJump(0));
+  bar.addEventListener('pointerleave', () => {
+    if (jumpScrubbing) return;
+    clearJumpPreview();
+    showJump(600);
+  });
+  bar.addEventListener('focusin', (event) => {
+    showJump(0);
+    const button = event.target.closest?.('.jump-letter');
+    if (button) {
+      setIndexRoving(button.dataset.letter);
+      setJumpPreview(button.dataset.letter);
+    }
+  });
+  bar.addEventListener('focusout', (event) => {
+    if (bar.contains(event.relatedTarget)) return;
+    clearJumpPreview();
+    if (!jumpScrubbing) showJump(600);
+  });
+  bar.addEventListener('keydown', (event) => {
+    const button = event.target.closest?.('.jump-letter');
+    if (!button) return;
+    if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const buttons = Array.from(
+      bar.querySelectorAll('.jump-letter:not(:disabled)'));
+    const index = buttons.indexOf(button);
+    let next = null;
+    if (event.key === 'ArrowUp') next = buttons[index - 1] || null;
+    else if (event.key === 'ArrowDown') next = buttons[index + 1] || null;
+    else if (event.key === 'Home') next = buttons[0];
+    else next = buttons[buttons.length - 1];
+    if (!next) return;
+    setIndexRoving(next.dataset.letter);
+    next.focus();
+    setJumpPreview(next.dataset.letter);
+  });
+  bar.addEventListener('pointermove', (event) => {
+    if (jumpScrubbing) {
+      const under = document.elementFromPoint(event.clientX, event.clientY);
+      const letter = under && under.closest
+        ? under.closest('.jump-letter')?.dataset.letter
+        : null;
+      if (letter && letter !== jumpScrubLetter) {
+        jumpScrubLetter = letter;
+        jumpToLetter(letter);
+        setJumpPreview(letter);
+      }
+      return;
+    }
+    if (event.pointerType === 'mouse') {
+      const letter = event.target.closest('.jump-letter')?.dataset.letter;
+      if (letter) setJumpPreview(letter);
+    }
+  });
+  bar.addEventListener('pointerdown', (event) => {
+    const letter = event.target.closest('.jump-letter')?.dataset.letter;
+    if (!letter) return;
+    event.preventDefault();
+    jumpScrubbing = true;
+    jumpScrubLetter = letter;
+    try {
+      bar.setPointerCapture?.(event.pointerId);
+    } catch (_) { /* synthetic or already-released pointer */ }
+    showJump(0);
+    jumpToLetter(letter);
+    setJumpPreview(letter);
+  });
+  const endScrub = (event) => {
+    if (!jumpScrubbing) return;
+    jumpScrubbing = false;
+    jumpScrubLetter = null;
+    try {
+      if (bar.hasPointerCapture?.(event.pointerId))
+        bar.releasePointerCapture(event.pointerId);
+    } catch (_) { /* pointer already released */ }
+    showJump(1200);
+    setTimeout(clearJumpPreview, 600);
+  };
+  bar.addEventListener('pointerup', endScrub);
+  bar.addEventListener('pointercancel', endScrub);
 }
 
 function favoriteCount() {
@@ -1173,11 +1631,12 @@ function playingCount() {
 function renderStats() {
   renderHead();
   renderPlatformFilter();
+  syncFilterControls();
 }
 
 function navItem(icon, name, count, active, onClick) {
-  const button = el('button', `nav-item${active ? ' active' : ''}`);
-  button.type = 'button';
+  const button = btn(`nav-item${active ? ' active' : ''}`);
+  if (active) button.setAttribute('aria-current', 'page');
   const iconWrap = el('span', 'nav-icon');
   iconWrap.append(systemIcon(icon));
   button.append(iconWrap);
@@ -1213,7 +1672,7 @@ function renderNav() {
     () => setPage('home')));
   main.append(navItem('all', 'Library', state.platforms.reduce((n, p) => n + p.count, 0),
     library,
-    () => setFilters({ platform: '', favorite: false, status: '', sort: 'title', q: '' })));
+    () => setFilters({ platform: '', favorite: false, status: '', sort: 'title', q: '', library: 0 })));
   main.append(navItem('platforms', 'Platforms', null, state.page === 'platforms',
     () => setPage('platforms')));
   main.append(navItem('collections', 'Collections', null, state.page === 'collections',
@@ -1230,6 +1689,10 @@ function renderChips() {
   const filters = state.filters;
   const chips = [];
   if (filters.platform) chips.push([platformName(filters.platform), () => setFilters({ platform: '' })]);
+  if (filters.library) {
+    const name = libraryName(filters.library);
+    if (name) chips.push([name, () => setFilters({ library: 0 })]);
+  }
   if (filters.q) chips.push([`“${filters.q}”`, () => { state.filters.q = ''; $('#search-input').value = ''; setFilters({}); }]);
   if (filters.favorite) chips.push(['Favorites', () => setFilters({ favorite: false })]);
   if (filters.status) chips.push([STATUS_LABELS[filters.status] || filters.status, () => setFilters({ status: '' })]);
@@ -1237,18 +1700,17 @@ function renderChips() {
   for (const [label, clear] of chips) {
     const chip = el('span', 'chip');
     chip.append(document.createTextNode(label));
-    const close = el('button', '', '×');
-    close.type = 'button';
+    const close = btn('', '×');
     close.setAttribute('aria-label', `Remove ${label} filter`);
     close.addEventListener('click', clear);
     chip.append(close);
     container.append(chip);
   }
   if (chips.length > 1) {
-    const reset = el('button', 'chip-reset', 'Clear all');
-    reset.type = 'button';
+    const reset = btn('chip-reset', 'Clear all');
     reset.addEventListener('click', () => setFilters({
       platform: '', favorite: false, status: '', sort: 'title', q: '',
+      library: 0,
     }));
     container.append(reset);
   }
@@ -1267,18 +1729,31 @@ function setFilters(patch) {
     const platformSelect = $('#platform-filter');
     if (platformSelect && platformSelect.value !== (state.filters.platform || ''))
       platformSelect.value = state.filters.platform || '';
+    const librarySelect = $('#library-filter');
+    if (librarySelect && librarySelect.value !== String(state.filters.library || 0))
+      librarySelect.value = String(state.filters.library || 0);
     /* A filter change hides games; keeping hidden selections could apply bulk
        actions to things the user cannot see. */
     state.selected.clear();
+    state.lastSelectedIndex = -1;
     if (state.selectMode) renderBulkBar();
     renderNav();
     renderChips();
+    syncUrl('push');
     loadGames(true);
+    if (entering) {
+      window.scrollTo({ top: 0 });
+      syncPageHead();
+      focusPage();
+    }
   };
   /* A filter within the library only fades the grid; entering the library
      from another view gets the short page fade. */
   const entering = state.page !== 'library';
-  if (entering) animateGridNext = true;
+  if (entering) {
+    animateGridNext = true;
+    state.cardFocusId = null;
+  }
   update();
 }
 
@@ -1317,9 +1792,9 @@ function artElement(game) {
     art.classList.add('empty');
     art.append(placeholder(game));
   }
-  const favorite = el('button', `fav-btn${game.favorite ? ' on' : ''}`);
-  favorite.type = 'button';
+  const favorite = btn(`fav-btn${game.favorite ? ' on' : ''}`);
   favorite.textContent = '★';
+  favorite.tabIndex = -1;
   favorite.title = game.favorite ? 'Remove from favorites' : 'Add to favorites';
   favorite.setAttribute('aria-label', favorite.title);
   favorite.addEventListener('click', (event) => {
@@ -1341,7 +1816,7 @@ function artElement(game) {
 
 function renderEmptyState() {
   const empty = $('#empty');
-  const hasFilters = Boolean(state.filters.q || state.filters.platform || state.filters.favorite || state.filters.status || state.filters.sort === 'recent');
+  const hasFilters = Boolean(state.filters.q || state.filters.platform || state.filters.library || state.filters.favorite || state.filters.status || state.filters.sort === 'recent');
   if (!state.games.length) {
     empty.classList.remove('hidden');
     const noLibraries = state.libraries.length === 0;
@@ -1376,6 +1851,7 @@ function skeletonCards(count) {
 
 function showGridSkeleton() {
   const grid = $('#grid');
+  grid.className = 'grid is-loading';
   grid.replaceChildren(skeletonCards(12));
 }
 
@@ -1413,17 +1889,21 @@ function titleContent(text) {
    so the card never nests one button inside another. */
 function cardHit(game, className, label) {
   if (state.selectMode) {
-    const button = el('button', className);
-    button.type = 'button';
+    const button = btn(className);
+    button.tabIndex = -1;
     button.setAttribute('role', 'checkbox');
     button.setAttribute('aria-checked', String(state.selected.has(game.id)));
     button.setAttribute('aria-label', label);
-    button.addEventListener('click', () => toggleSelection(game.id));
+    button.setAttribute('aria-keyshortcuts', 'F');
+    button.addEventListener('click', (event) =>
+      toggleSelection(game.id, event.shiftKey));
     return button;
   }
   const link = el('a', className);
   link.href = `/game/${game.id}`;
+  link.tabIndex = -1;
   link.setAttribute('aria-label', label);
+  link.setAttribute('aria-keyshortcuts', 'F');
   link.addEventListener('click', () => rememberLibrary());
   return link;
 }
@@ -1433,9 +1913,10 @@ function gameCard(game) {
   const card = el('article', `card${state.selectMode ? ' selectable' : ''}${selected ? ' selected' : ''}`);
   card.dataset.id = String(game.id);
   card.append(cardHit(game, 'card-hit', game.title));
-  card.append(artElement(game));
+  const art = artElement(game);
+  card.append(art);
   if (state.selectMode)
-    card.append(el('span', 'select-check', selected ? '✓' : ''));
+    art.append(el('span', 'select-check', selected ? '✓' : ''));
 
   const body = el('div', 'card-body');
   const title = el('div', 'card-title');
@@ -1450,19 +1931,101 @@ function renderGrid() {
     renderList();
   } else {
     const grid = $('#grid');
-    grid.className = 'grid';
+    const sectioned = isSectioned();
+    grid.className = sectioned ? 'grid sectioned' : 'grid';
     grid.replaceChildren();
-    const fragment = document.createDocumentFragment();
-    for (const game of state.games) fragment.append(gameCard(game));
-    grid.append(fragment);
+    if (sectioned) {
+      for (const [letter, games] of groupByLetter(state.games)) {
+        const section = el('section', 'letter-section');
+        section.append(letterHeading(letter, games.length));
+        const row = el('div', 'letter-grid');
+        for (const game of games) row.append(gameCard(game));
+        section.append(row);
+        grid.append(section);
+      }
+    } else {
+      const fragment = document.createDocumentFragment();
+      for (const game of state.games) fragment.append(gameCard(game));
+      grid.append(fragment);
+    }
     renderEmptyState();
     renderLoadMore();
     scheduleGridJustify();
   }
+  syncRovingTabindex();
+  requestAnimationFrame(updateJumpActive);
   if (animateGridNext) {
     animateGridNext = false;
     animateView($('#grid'));
   }
+}
+
+/* Only one card in a grid or shelf is in the tab order at a time; arrow keys
+   move focus between cards, so 500 games are not 500 tab stops. */
+function cardHits(container) {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll('.card-hit, .row-hit'))
+    .filter((node) => node.offsetParent !== null);
+}
+
+function setRovingTabindex(container, active) {
+  for (const hit of cardHits(container))
+    hit.tabIndex = hit === active ? 0 : -1;
+}
+
+function syncRovingTabindex() {
+  for (const container of [$('#grid'), $('#home')]) {
+    if (!container) continue;
+    const hits = cardHits(container);
+    if (!hits.length) continue;
+    let active = null;
+    if (state.cardFocusId) {
+      active = hits.find((hit) =>
+        hit.closest('[data-id]')?.dataset.id === String(state.cardFocusId));
+    }
+    setRovingTabindex(container, active || hits[0]);
+  }
+}
+
+function nearestCard(hits, current, direction) {
+  const rect = current.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  let best = null;
+  let bestScore = Infinity;
+  for (const hit of hits) {
+    if (hit === current) continue;
+    const r = hit.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    if (direction < 0 && y >= cy - 4) continue;
+    if (direction > 0 && y <= cy + 4) continue;
+    const score = Math.abs(y - cy) * 1000 + Math.abs(x - cx);
+    if (score < bestScore) {
+      bestScore = score;
+      best = hit;
+    }
+  }
+  return best;
+}
+
+/* After jumping to a letter heading, Tab should land on that section's first
+   card, not the first card in the whole library. */
+function setFirstInSection(heading) {
+  let node = heading.nextElementSibling;
+  let hit = null;
+  while (node && !node.classList.contains('letter-heading')) {
+    hit = node.matches('.card-hit, .row-hit')
+      ? node
+      : node.querySelector('.card-hit, .row-hit');
+    if (hit) break;
+    node = node.nextElementSibling;
+  }
+  if (!hit) return;
+  const card = hit.closest('[data-id]');
+  if (card) state.cardFocusId = card.dataset.id;
+  const container = hit.closest('#grid, #home');
+  setRovingTabindex(container, hit);
 }
 
 /* ---------- justified grid ---------- */
@@ -1491,14 +2054,21 @@ function justifyGrid() {
   const grid = $('#grid');
   if (!grid || state.view !== 'grid' || grid.classList.contains('hidden'))
     return;
-  const cards = Array.from(grid.children).filter((node) =>
+  const containers = grid.classList.contains('sectioned')
+    ? Array.from(grid.querySelectorAll('.letter-grid'))
+    : [grid];
+  for (const container of containers) justifyContainer(container);
+}
+
+function justifyContainer(container) {
+  const cards = Array.from(container.children).filter((node) =>
     node.classList && node.classList.contains('card'));
   if (!cards.length) return;
 
-  const styles = getComputedStyle(grid);
+  const styles = getComputedStyle(container);
   const padding = (parseFloat(styles.paddingLeft) || 0) +
     (parseFloat(styles.paddingRight) || 0);
-  const width = grid.clientWidth - padding;
+  const width = container.clientWidth - padding;
   const gap = parseFloat(styles.columnGap) || 0;
   const base = parseFloat(styles.getPropertyValue('--cover-h')) || 190;
   if (width <= 0 || !base) return;
@@ -1553,9 +2123,9 @@ function hidePages() {
     $('#' + id).classList.add('hidden');
 }
 
-function showHomeChrome() {
+function showSoloPage(id) {
   hidePages();
-  $('#home').classList.remove('hidden');
+  $('#' + id).classList.remove('hidden');
   $('#grid').classList.add('hidden');
   $('#toolbar').classList.add('hidden');
   $('#load-more').classList.add('hidden');
@@ -1572,6 +2142,7 @@ function enterLibrary() {
 
 function showSearchChrome() {
   const hasQuery = Boolean(state.filters.q);
+  syncPageHead();
   hidePages();
   $('#search-page').classList.remove('hidden');
   $('#toolbar').classList.add('hidden');
@@ -1581,27 +2152,21 @@ function showSearchChrome() {
     $('#empty').classList.add('hidden');
 }
 
-function showPlatformsChrome() {
-  hidePages();
-  $('#platforms-page').classList.remove('hidden');
-  $('#grid').classList.add('hidden');
-  $('#toolbar').classList.add('hidden');
-  $('#load-more').classList.add('hidden');
-  $('#empty').classList.add('hidden');
-}
-
-function showCollectionsChrome() {
-  hidePages();
-  $('#collections-page').classList.remove('hidden');
-  $('#grid').classList.add('hidden');
-  $('#toolbar').classList.add('hidden');
-  $('#load-more').classList.add('hidden');
-  $('#empty').classList.add('hidden');
+function tileCard(icon, title, count, action) {
+  const card = btn('tile-card', undefined, action);
+  const iconWrap = el('span', 'tile-icon');
+  iconWrap.append(systemIcon(icon));
+  const text = el('span', 'tile-text');
+  text.append(el('strong', '', title));
+  text.append(el('small', '',
+    `${Number(count).toLocaleString(UI_LOCALE)} ${count === 1 ? 'game' : 'games'}`));
+  card.append(iconWrap, text, el('span', 'tile-chevron', '›'));
+  return card;
 }
 
 function renderPlatformsPage() {
   state.page = 'platforms';
-  showPlatformsChrome();
+  showSoloPage('platforms-page');
   renderNav();
   renderHead();
   const page = $('#platforms-page');
@@ -1615,26 +2180,17 @@ function renderPlatformsPage() {
   }
   const grid = el('div', 'tile-grid');
   for (const platform of platforms) {
-    const card = el('button', 'tile-card');
-    card.type = 'button';
-    const icon = el('span', 'tile-icon');
-    icon.append(systemIcon(platform.slug));
-    const text = el('span', 'tile-text');
-    text.append(el('strong', '', platform.name));
-    text.append(el('small', '',
-      `${platform.count.toLocaleString(UI_LOCALE)} ${platform.count === 1 ? 'game' : 'games'}`));
-    card.append(icon, text, el('span', 'tile-chevron', '›'));
-    card.addEventListener('click', () => setFilters({
+    grid.append(tileCard(platform.slug, platform.name, platform.count, () => setFilters({
       platform: platform.slug, favorite: false, status: '', sort: 'title', q: '',
-    }));
-    grid.append(card);
+      library: 0,
+    })));
   }
   page.append(grid);
 }
 
 async function renderCollectionsPage() {
   state.page = 'collections';
-  showCollectionsChrome();
+  showSoloPage('collections-page');
   renderNav();
   renderHead();
   const page = $('#collections-page');
@@ -1646,30 +2202,19 @@ async function renderCollectionsPage() {
     ]);
     const items = [
       ['Favorites', state.favorites || 0, 'favorites',
-        () => setFilters({ favorite: true, platform: '', status: '', sort: 'title', q: '' })],
+        () => setFilters({ favorite: true, platform: '', status: '', sort: 'title', q: '', library: 0 })],
       ['Playing', state.playing || 0, 'playing',
-        () => setFilters({ favorite: false, platform: '', status: 'playing', sort: 'recent', q: '' })],
+        () => setFilters({ favorite: false, platform: '', status: 'playing', sort: 'recent', q: '', library: 0 })],
       ['Completed', completed.total || 0, 'completed',
-        () => setFilters({ favorite: false, platform: '', status: 'completed', sort: 'title', q: '' })],
+        () => setFilters({ favorite: false, platform: '', status: 'completed', sort: 'title', q: '', library: 0 })],
       ['Unplayed', unplayed.total || 0, 'unplayed',
-        () => setFilters({ favorite: false, platform: '', status: 'unplayed', sort: 'title', q: '' })],
+        () => setFilters({ favorite: false, platform: '', status: 'unplayed', sort: 'title', q: '', library: 0 })],
       ['Recently added', state.platformsTotal || 0, 'recent',
-        () => setFilters({ favorite: false, platform: '', status: '', sort: 'added', q: '' })],
+        () => setFilters({ favorite: false, platform: '', status: '', sort: 'added', q: '', library: 0 })],
     ];
     const grid = el('div', 'tile-grid');
-    for (const [title, count, icon, action] of items) {
-      const card = el('button', 'tile-card');
-      card.type = 'button';
-      const iconWrap = el('span', 'tile-icon');
-      iconWrap.append(systemIcon(icon));
-      const text = el('span', 'tile-text');
-      text.append(el('strong', '', title));
-      text.append(el('small', '',
-        `${Number(count).toLocaleString(UI_LOCALE)} ${count === 1 ? 'game' : 'games'}`));
-      card.append(iconWrap, text, el('span', 'tile-chevron', '›'));
-      card.addEventListener('click', action);
-      grid.append(card);
-    }
+    for (const [title, count, icon, action] of items)
+      grid.append(tileCard(icon, title, count, action));
     page.replaceChildren(grid);
   } catch (error) {
     page.replaceChildren(el('p', 'tile-empty', error.message));
@@ -1682,14 +2227,38 @@ function homeShelf(title, games, onSeeAll) {
   const head = el('div', 'home-shelf-head');
   head.append(el('h2', '', title));
   if (onSeeAll) {
-    const link = el('button', 'home-see-all', 'See all ›');
-    link.type = 'button';
+    const link = btn('home-see-all', 'See all ›');
     link.addEventListener('click', onSeeAll);
     head.append(link);
   }
   const row = el('div', 'home-shelf-row');
   for (const game of games) row.append(gameCard(game));
-  section.append(head, row);
+
+  const scroller = el('div', 'shelf-scroll');
+  const left = btn('shelf-arrow left', '‹');
+  left.type = 'button';
+  left.setAttribute('aria-label', `Scroll ${title} left`);
+  left.title = 'Scroll left';
+  const right = btn('shelf-arrow right', '›');
+  right.type = 'button';
+  right.setAttribute('aria-label', `Scroll ${title} right`);
+  right.title = 'Scroll right';
+  const step = () => Math.max(260, Math.round(row.clientWidth * 0.8));
+  left.addEventListener('click', () =>
+    row.scrollBy({ left: -step(), behavior: 'smooth' }));
+  right.addEventListener('click', () =>
+    row.scrollBy({ left: step(), behavior: 'smooth' }));
+  const sync = () => {
+    left.classList.toggle('off', row.scrollLeft <= 4);
+    right.classList.toggle('off',
+      row.scrollLeft + row.clientWidth >= row.scrollWidth - 4);
+  };
+  row.addEventListener('scroll', sync, { passive: true });
+  window.addEventListener('resize', sync);
+  setTimeout(sync, 350);
+
+  scroller.append(left, row, right);
+  section.append(head, scroller);
   return section;
 }
 
@@ -1698,11 +2267,9 @@ function homeEmpty() {
   box.append(el('h2', '', 'Your shelf is empty'));
   box.append(el('p', '', 'Add a folder of ROMs or upload a game, and crom will build the shelves for you.'));
   const actions = el('div', 'home-empty-actions');
-  const manage = el('button', 'btn primary', 'Add a library');
-  manage.type = 'button';
+  const manage = btn('btn primary', 'Add a library');
   manage.addEventListener('click', () => openManage(manage));
-  const upload = el('button', 'btn', 'Upload a game');
-  upload.type = 'button';
+  const upload = btn('btn', 'Upload a game');
   upload.addEventListener('click', () => openUpload());
   actions.append(manage, upload);
   box.append(actions);
@@ -1712,7 +2279,7 @@ function homeEmpty() {
 async function renderHome() {
   state.page = 'home';
   if (state.selectMode) setSelectMode(false);
-  showHomeChrome();
+  showSoloPage('home');
   renderNav();
   renderHomeHead();
   const home = $('#home');
@@ -1731,18 +2298,18 @@ async function renderHome() {
     ]);
     const sections = [];
     const continueShelf = homeShelf('Continue playing', playing.games || [],
-      () => setFilters({ status: 'playing', favorite: false, platform: '', sort: 'recent' }));
+      () => setFilters({ status: 'playing', favorite: false, platform: '', sort: 'recent', library: 0 }));
     if (continueShelf) sections.push(continueShelf);
     const addedShelf = homeShelf('Recently added', added.games || [],
-      () => setFilters({ status: '', favorite: false, platform: '', sort: 'added' }));
+      () => setFilters({ status: '', favorite: false, platform: '', sort: 'added', library: 0 }));
     if (addedShelf) sections.push(addedShelf);
     home.replaceChildren(...sections);
+    syncRovingTabindex();
   } catch (error) {
     const box = el('div', 'home-empty');
     box.append(el('h2', '', 'Could not load your shelf'));
     box.append(el('p', '', error.message));
-    const retry = el('button', 'btn', 'Try again');
-    retry.type = 'button';
+    const retry = btn('btn', 'Try again');
     retry.addEventListener('click', () => renderHome());
     box.append(retry);
     home.replaceChildren(box);
@@ -1761,7 +2328,9 @@ function animateView(node) {
   node.classList.add('view-enter');
 }
 
-function setPage(page) {
+function applyPage(page, options = {}) {
+  state.cardFocusId = null;
+  if (page !== 'library' && state.selectMode) setSelectMode(false);
   if (page !== 'library') animateGridNext = false;
   if (page === 'home') {
     state.filters.q = '';
@@ -1786,6 +2355,14 @@ function setPage(page) {
   }
   if (page === 'search') {
     state.page = 'search';
+    /* Search covers the whole collection, not whatever library filter was
+       active before entering it. */
+    state.filters.platform = '';
+    state.filters.status = '';
+    state.filters.favorite = false;
+    state.filters.sort = 'title';
+    state.filters.library = 0;
+    renderLibraryFilter();
     const input = $('#search-input');
     if (input) input.value = state.filters.q || '';
     syncSearchClear();
@@ -1799,7 +2376,7 @@ function setPage(page) {
       showSearchChrome();
       renderHead();
     }
-    if (input) input.focus();
+    if (input && options.focus !== false) input.focus();
     animateView($('#search-page'));
     window.scrollTo({ top: 0 });
     return;
@@ -1808,8 +2385,18 @@ function setPage(page) {
   state.filters.q = '';
   enterLibrary();
   renderNav();
+  syncFilterControls();
+  renderChips();
   animateGridNext = true;
   loadGames(true);
+  window.scrollTo({ top: 0 });
+}
+
+function setPage(page) {
+  applyPage(page);
+  syncUrl('push');
+  syncPageHead();
+  focusPage();
 }
 
 function renderList() {
@@ -1822,7 +2409,24 @@ function renderList() {
   if (state.games.length)
     list.append(head);
 
+  const sectioned = isSectioned();
+  const counts = new Map();
+  if (sectioned) {
+    for (const game of state.games) {
+      const letter = letterFor(game);
+      counts.set(letter, (counts.get(letter) || 0) + 1);
+    }
+  }
+  let currentLetter = null;
+
   for (const game of state.games) {
+    if (sectioned) {
+      const letter = letterFor(game);
+      if (letter !== currentLetter) {
+        list.append(letterHeading(letter, counts.get(letter)));
+        currentLetter = letter;
+      }
+    }
     const selected = state.selected.has(game.id);
     const row = el('div', `game-row${selected ? ' selected' : ''}`);
     row.dataset.id = String(game.id);
@@ -1867,8 +2471,8 @@ function renderList() {
 
     const actions = el('div', 'row-actions');
     if (game.core) {
-      const play = el('button', '', '▶');
-      play.type = 'button';
+      const play = btn('', '▶');
+      play.tabIndex = -1;
       play.title = 'Play';
       play.setAttribute('aria-label', `Play ${game.title}`);
       play.addEventListener('click', (event) => {
@@ -1877,8 +2481,8 @@ function renderList() {
       });
       actions.append(play);
     }
-    const favorite = el('button', `row-fav${game.favorite ? ' on' : ''}`, '★');
-    favorite.type = 'button';
+    const favorite = btn(`row-fav${game.favorite ? ' on' : ''}`, '★');
+    favorite.tabIndex = -1;
     favorite.title = game.favorite ? 'Remove from favorites' : 'Add to favorites';
     favorite.setAttribute('aria-label', favorite.title);
     favorite.addEventListener('click', (event) => {
@@ -1909,25 +2513,65 @@ function setSelectMode(on) {
   if (on && state.page !== 'library') setPage('library');
   state.selectMode = on;
   if (!on) state.selected.clear();
+  state.lastSelectedIndex = -1;
+  document.body.classList.toggle('selecting', on);
   $('#select-btn')?.classList.toggle('active', on);
   $('#grid')?.classList.toggle('selecting', on);
   renderGrid();
   renderBulkBar();
 }
 
-function toggleSelection(id) {
-  if (state.selected.has(id)) state.selected.delete(id);
-  else state.selected.add(id);
-  const card = $(`[data-id="${id}"]`);
-  if (card) {
-    const on = state.selected.has(id);
+function syncSelectionUI() {
+  for (const game of state.games) {
+    const card = $(`[data-id="${game.id}"]`);
+    if (!card) continue;
+    const on = state.selected.has(game.id);
     card.classList.toggle('selected', on);
     const hit = $('.card-hit, .row-hit', card);
     if (hit) hit.setAttribute('aria-checked', on ? 'true' : 'false');
     const check = $('.select-check', card);
     if (check) check.textContent = on ? '✓' : '';
   }
+}
+
+function toggleSelection(id, shiftKey = false) {
+  const index = state.games.findIndex((game) => game.id === id);
+  const on = !state.selected.has(id);
+  if (shiftKey && state.lastSelectedIndex >= 0 && index >= 0) {
+    /* Shift-click selects the range between the last click and this one,
+       matching the file-manager gesture. */
+    const from = Math.min(state.lastSelectedIndex, index);
+    const to = Math.max(state.lastSelectedIndex, index);
+    for (let i = from; i <= to; i++) {
+      const game = state.games[i];
+      if (!game) continue;
+      if (on) state.selected.add(game.id);
+      else state.selected.delete(game.id);
+    }
+  } else if (on) {
+    state.selected.add(id);
+  } else {
+    state.selected.delete(id);
+  }
+  state.lastSelectedIndex = index;
+  syncSelectionUI();
   renderBulkBar();
+}
+
+async function selectAllMatching() {
+  if (!state.total) return;
+  try {
+    const { games, total } = await fetchAllMatching(10000);
+    for (const game of games) state.selected.add(game.id);
+    state.lastSelectedIndex = -1;
+    renderGrid();
+    renderBulkBar();
+    const capped = total > games.length;
+    toast(`Selected ${state.selected.size.toLocaleString(UI_LOCALE)} games` +
+      (capped ? ' (first 10,000)' : ''), capped ? '' : 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
 }
 
 async function bulkUser(patch) {
@@ -1937,16 +2581,30 @@ async function bulkUser(patch) {
     toast('Select at least one game first', 'error');
     return;
   }
-  const params = new URLSearchParams(patch);
+  state.bulkBusy = true;
+  renderBulkBar();
   let updated = 0;
-  for (const id of ids) {
-    try {
-      await api(`/api/games/${id}/user?${queryString(params)}`, { method: 'POST' });
-      updated++;
-    } catch (_) { /* keep going */ }
+  let skipped = 0;
+  try {
+    /* One request per 400 ids keeps the URL well under the server limit and
+       turns a 500-game selection into two round trips, not 500. */
+    for (let start = 0; start < ids.length; start += 400) {
+      const params = new URLSearchParams(patch);
+      params.set('ids', ids.slice(start, start + 400).join(','));
+      const data = await api(`/api/games/bulk-user?${queryString(params)}`,
+        { method: 'POST' });
+      updated += data.updated || 0;
+      skipped += data.skipped || 0;
+    }
+    toast(`Updated ${updated.toLocaleString(UI_LOCALE)} ` +
+      `${updated === 1 ? 'game' : 'games'}` +
+      (skipped ? ` · ${skipped} skipped` : ''), skipped ? '' : 'success');
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    state.bulkBusy = false;
+    renderBulkBar();
   }
-  toast(`Updated ${updated} game${updated === 1 ? '' : 's'}`,
-    updated === ids.length ? 'success' : 'error');
   await loadGames(true);
   await refreshCounts();
 }
@@ -1963,32 +2621,37 @@ function renderBulkBar() {
   bar.replaceChildren();
   const count = state.selected.size;
   bar.append(el('strong', 'bulk-count',
-    count ? `${count} selected` : 'Select games'));
+    state.bulkBusy ? 'Updating…' : count ? `${count} selected` : 'Select games'));
 
-  const selectLoaded = el('button', 'btn tiny ghost', 'Select loaded');
-  selectLoaded.type = 'button';
+  const selectLoaded = btn('btn tiny ghost', 'Select loaded');
   selectLoaded.addEventListener('click', () => {
     for (const game of state.games) state.selected.add(game.id);
+    state.lastSelectedIndex = -1;
     renderGrid();
     renderBulkBar();
   });
 
-  const clear = el('button', 'btn tiny ghost', 'Clear');
-  clear.type = 'button';
+  let selectAll = null;
+  if (state.total > 0 && count < state.total) {
+    selectAll = btn('btn tiny ghost',
+      `Select all ${state.total.toLocaleString(UI_LOCALE)}`);
+    selectAll.addEventListener('click', selectAllMatching);
+  }
+
+  const clear = btn('btn tiny ghost', 'Clear');
   clear.disabled = !count;
   clear.addEventListener('click', () => {
     state.selected.clear();
+    state.lastSelectedIndex = -1;
     renderGrid();
     renderBulkBar();
   });
 
-  const favorite = el('button', 'btn tiny ghost', '★ Favorite');
-  favorite.type = 'button';
+  const favorite = btn('btn tiny ghost', '★ Favorite');
   favorite.disabled = !count;
   favorite.addEventListener('click', () => bulkUser({ favorite: 1 }));
 
-  const unfavorite = el('button', 'btn tiny ghost', 'Unfavorite');
-  unfavorite.type = 'button';
+  const unfavorite = btn('btn tiny ghost', 'Unfavorite');
   unfavorite.disabled = !count;
   unfavorite.addEventListener('click', () => bulkUser({ favorite: 0 }));
 
@@ -2009,18 +2672,33 @@ function renderBulkBar() {
     await bulkUser({ status: value });
   });
 
-  const details = el('button', 'btn tiny primary', 'Fill details');
-  details.type = 'button';
+  const details = btn('btn tiny primary', 'Fill details');
   details.disabled = !count;
-  details.addEventListener('click', () => {
-    openMetadataQueue(state.games.filter((game) => state.selected.has(game.id)));
+  details.addEventListener('click', async () => {
+    let games = state.games.filter((game) => state.selected.has(game.id));
+    /* Select-all can include games beyond the loaded page; fetch the same
+       filter once so the metadata queue sees the whole selection. */
+    if (state.selected.size > games.length) {
+      try {
+        const data = await fetchAllMatching(10000);
+        games = data.games.filter((game) => state.selected.has(game.id));
+      } catch (error) {
+        toast(error.message, 'error');
+        return;
+      }
+    }
+    openMetadataQueue(games);
   });
 
-  const done = el('button', 'btn tiny ghost', 'Done');
-  done.type = 'button';
+  const done = btn('btn tiny ghost', 'Done');
   done.addEventListener('click', () => setSelectMode(false));
 
   bar.append(selectLoaded, clear, favorite, unfavorite, status, details, done);
+  if (selectAll) bar.insertBefore(selectAll, clear);
+  if (state.bulkBusy) {
+    for (const control of bar.querySelectorAll('button, select'))
+      control.disabled = true;
+  }
 }
 
 async function updateUser(id, values) {
@@ -2051,8 +2729,7 @@ const LIBRARY_RETURN_KEY = 'crom.library-return';
 function rememberLibrary() {
   try {
     sessionStorage.setItem(LIBRARY_RETURN_KEY, JSON.stringify({
-      page: state.page,
-      filters: state.filters,
+      url: window.location.href,
       scroll: window.scrollY,
     }));
   } catch (_) { /* storage can be disabled */ }
@@ -2070,16 +2747,7 @@ function restoreLibrary() {
     try { sessionStorage.removeItem(LIBRARY_RETURN_KEY); } catch (_) { /* ignore */ }
   }
   if (!saved) return null;
-  state.page = ['library', 'search'].includes(saved.page)
-    ? saved.page
-    : 'home';
-  if (saved.filters) {
-    state.filters = { ...state.filters, ...saved.filters };
-    $('#search-input').value = state.filters.q || '';
-    $('#sort').value = state.filters.sort || 'title';
-    $('#status-filter').value = state.filters.status || '';
-  }
-  return saved;
+  return { scroll: Number(saved.scroll) || 0 };
 }
 
 function playGame(game) {
@@ -2087,9 +2755,54 @@ function playGame(game) {
   window.location.assign(`/game/${game.id}`);
 }
 
+/* ---------- page-level ROM drop ---------- */
+
+/* The upload dialog has its own dropzone, but dropping a file anywhere else
+   on the library should work too. A counter keeps the overlay from flickering
+   as the pointer crosses child elements. */
+function bindDropUpload() {
+  const overlay = $('#drop-overlay');
+  if (!overlay) return;
+  let depth = 0;
+  const hasFiles = (event) =>
+    Boolean(event.dataTransfer) &&
+    Array.from(event.dataTransfer.types || []).includes('Files');
+  const modalOpen = () => Boolean($('#modal-root .modal'));
+  const reset = () => {
+    depth = 0;
+    overlay.classList.add('hidden');
+  };
+  document.addEventListener('dragenter', (event) => {
+    if (!hasFiles(event) || modalOpen() || !state.config.writes) return;
+    event.preventDefault();
+    depth += 1;
+    overlay.classList.remove('hidden');
+  });
+  document.addEventListener('dragover', (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+  });
+  document.addEventListener('dragleave', (event) => {
+    if (!hasFiles(event)) return;
+    depth = Math.max(0, depth - 1);
+    if (!depth) overlay.classList.add('hidden');
+  });
+  document.addEventListener('drop', (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    reset();
+    if (modalOpen() || !state.config.writes) return;
+    const file = event.dataTransfer.files && event.dataTransfer.files[0];
+    if (file) openUpload(file);
+  });
+  window.addEventListener('blur', reset);
+  window.addEventListener('dragend', reset);
+}
+
 /* ---------- upload modal ---------- */
 
 let modalReturnFocus = null;
+let activeUpload = null;
 
 function openModal(node, trigger) {
   const wrap = el('div', 'modal-wrap');
@@ -2137,6 +2850,11 @@ function openModal(node, trigger) {
 }
 
 function closeModal() {
+  if (activeUpload) {
+    const upload = activeUpload;
+    activeUpload = null;
+    upload.abort();
+  }
   $('#modal-root').replaceChildren();
   const target = modalReturnFocus;
   modalReturnFocus = null;
@@ -2154,6 +2872,114 @@ function closeModal() {
      back on the menu button rather than dropping it on the body. */
   const menu = target.closest('details');
   menu?.querySelector('summary')?.focus();
+}
+
+/* Shared dialog chrome: titled header, close button and body. Callers fill
+   the body and, unless footer is false, the returned foot. */
+function modalShell(title, subtitle, options = {}) {
+  const { className = '', footer = true, onClose = closeModal } = options;
+  const modal = el('div', className ? `modal ${className}` : 'modal');
+  const head = el('div', 'modal-head');
+  const headText = el('div');
+  headText.append(el('h2', '', title));
+  if (subtitle) headText.append(el('p', '', subtitle));
+  head.append(headText);
+  const close = btn('icon-btn', '×', onClose);
+  close.setAttribute('aria-label', 'Close');
+  head.append(close);
+  const body = el('div', 'modal-body');
+  const foot = el('div', 'modal-foot');
+  modal.append(head, body);
+  if (footer) modal.append(foot);
+  return { modal, body, foot, close };
+}
+
+function modalButtons(foot, primaryLabel, options = {}) {
+  const {
+    cancelLabel = 'Cancel',
+    cancelClass = 'btn ghost',
+    primaryClass = 'btn primary',
+    onCancel = closeModal,
+  } = options;
+  const cancel = btn(cancelClass, cancelLabel, onCancel);
+  const primary = btn(primaryClass, primaryLabel);
+  foot.append(cancel, primary);
+  return { cancel, primary };
+}
+
+/* Promise-based replacement for window.confirm: same focus trap and chrome
+   as every other dialog, and a danger tone for destructive actions. */
+function confirmAction({
+  title = 'Confirm',
+  message = '',
+  confirmLabel = 'Confirm',
+  danger = false,
+} = {}) {
+  return new Promise((resolve) => {
+    const previous = document.activeElement;
+    let settled = false;
+    const { modal, foot } = modalShell(title, message, {
+      onClose: () => finish(false),
+    });
+    const wrap = el('div', 'modal-wrap');
+    wrap.setAttribute('role', 'dialog');
+    wrap.setAttribute('aria-modal', 'true');
+    const heading = modal.querySelector('h2');
+    if (heading) {
+      if (!heading.id) heading.id = 'confirm-title';
+      wrap.setAttribute('aria-labelledby', heading.id);
+    }
+    const cancel = btn('btn ghost', 'Cancel', () => finish(false));
+    const confirm = btn(`btn ${danger ? 'danger' : 'primary'}`, confirmLabel,
+      () => finish(true));
+    foot.append(cancel, confirm);
+    wrap.append(modal);
+    /* Overlay the current modal instead of replacing it, so a confirmation
+       opened from Manage libraries leaves that dialog behind it. */
+    document.body.append(wrap);
+
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener('keydown', onKey, true);
+      wrap.remove();
+      if (previous && previous.isConnected) {
+        previous.focus();
+      } else {
+        const fallback = document.querySelector(
+          '#modal-root .modal-wrap button, #modal-root .modal-wrap [href]');
+        fallback?.focus();
+      }
+      resolve(value);
+    };
+    const onKey = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(false);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusable = Array.from(wrap.querySelectorAll(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      )).filter((node) => !node.disabled && node.offsetParent !== null);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    wrap.addEventListener('click', (event) => {
+      if (event.target === wrap) finish(false);
+    });
+    document.addEventListener('keydown', onKey, true);
+    confirm.focus();
+  });
 }
 
 function requireWrites() {
@@ -2202,59 +3028,40 @@ async function detectPlatformForFile(file) {
   return null;
 }
 
-function openUpload() {
+function openUpload(initialFile = null) {
   if (!requireWrites()) return;
   if (!state.libraries.length) {
     toast('Add a library first', 'error');
     openManage();
     return;
   }
-  const modal = el('div', 'modal');
-  const head = el('div', 'modal-head');
-  const headText = el('div');
-  headText.append(el('h2', '', 'Upload a game'));
-  headText.append(el('p', '', 'The file is written into the matching platform folder and indexed immediately.'));
-  head.append(headText);
-  const close = el('button', 'icon-btn', '×');
-  close.type = 'button';
-  close.setAttribute('aria-label', 'Close');
-  close.addEventListener('click', closeModal);
-  head.append(close);
-  modal.append(head);
+  const { modal, body, foot } = modalShell(
+    'Upload a game',
+    'The file is written into the matching platform folder and indexed immediately.',
+  );
 
-  const body = el('div', 'modal-body');
-  const platformRow = el('div', 'form-row');
-  platformRow.append(el('label', '', 'Platform'));
-  const platformSelect = el('select');
-  platformSelect.setAttribute('aria-label', 'Platform');
   const options = state.platforms.slice().sort((a, b) => {
     if ((b.count > 0) - (a.count > 0)) return (b.count > 0) - (a.count > 0);
     return a.name.localeCompare(b.name);
   });
-  for (const platform of options) {
-    const option = el('option', '', `${platform.name}${platform.count ? ` (${platform.count})` : ''}`);
-    option.value = platform.slug;
-    if (state.filters.platform === platform.slug) option.selected = true;
-    platformSelect.append(option);
-  }
-  platformRow.append(platformSelect);
+  const platformSelect = selectBox('Platform',
+    options.map((platform) => [
+      platform.slug,
+      `${platform.name}${platform.count ? ` (${platform.count})` : ''}`,
+    ]),
+    state.filters.platform,
+  );
   const detectNote = el('small', 'upload-detect', '');
-  platformRow.append(detectNote);
-  body.append(platformRow);
+  body.append(fieldRow('Platform', platformSelect, detectNote));
 
   let librarySelect = null;
   if (state.libraries.length > 1) {
-    const libraryRow = el('div', 'form-row');
-    libraryRow.append(el('label', '', 'Library'));
-    librarySelect = el('select');
-    librarySelect.setAttribute('aria-label', 'Library');
-    for (const library of state.libraries) {
-      const option = el('option', '', `${library.name} — ${library.path}`);
-      option.value = String(library.id);
-      librarySelect.append(option);
-    }
-    libraryRow.append(librarySelect);
-    body.append(libraryRow);
+    librarySelect = selectBox('Library',
+      state.libraries.map((library) => [
+        library.id, `${library.name} — ${library.path}`,
+      ]),
+    );
+    body.append(fieldRow('Library', librarySelect));
   }
 
   const drop = el('label', 'dropzone');
@@ -2323,17 +3130,14 @@ function openUpload() {
   const progressBar = el('div');
   progress.append(progressBar);
   body.append(progress);
-  modal.append(body);
 
-  const foot = el('div', 'modal-foot');
-  const cancel = el('button', 'btn ghost', 'Cancel');
-  cancel.type = 'button';
-  cancel.addEventListener('click', closeModal);
-  const submit = el('button', 'btn primary', 'Upload');
-  submit.type = 'button';
+  const { primary: submit } = modalButtons(foot, 'Upload', {
+    onCancel: () => {
+      if (activeUpload) activeUpload.abort();
+      else closeModal();
+    },
+  });
   submit.disabled = true;
-  foot.append(cancel, submit);
-  modal.append(foot);
 
   submit.addEventListener('click', () => {
     if (!selectedFile) { toast('Choose a file first', 'error'); return; }
@@ -2345,6 +3149,7 @@ function openUpload() {
     if (overwrite.checked) params.set('overwrite', '1');
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api/upload?${queryString(params)}`);
+    activeUpload = xhr;
     xhr.upload.addEventListener('progress', (event) => {
       if (!event.lengthComputable) return;
       progress.classList.remove('hidden');
@@ -2353,6 +3158,7 @@ function openUpload() {
     submit.disabled = true;
     submit.textContent = 'Uploading…';
     xhr.addEventListener('load', () => {
+      activeUpload = null;
       submit.disabled = false;
       submit.textContent = 'Upload';
       let data = null;
@@ -2367,13 +3173,23 @@ function openUpload() {
       }
     });
     xhr.addEventListener('error', () => {
+      activeUpload = null;
       submit.disabled = false;
       submit.textContent = 'Upload';
       toast('Upload failed', 'error');
     });
+    xhr.addEventListener('abort', () => {
+      activeUpload = null;
+      submit.disabled = false;
+      submit.textContent = 'Upload';
+      progress.classList.add('hidden');
+      progressBar.style.width = '0%';
+      toast('Upload cancelled');
+    });
     xhr.send(selectedFile);
   });
 
+  if (initialFile) chooseFile(initialFile);
   openModal(modal);
 }
 
@@ -2386,258 +3202,199 @@ function imageExtension(name) {
 }
 
 function textField(label, value, placeholder = '') {
-  const row = el('div', 'form-row');
-  row.append(el('label', '', label));
   const input = el('input');
   input.type = 'text';
   input.value = value || '';
   if (placeholder) input.placeholder = placeholder;
-  row.append(input);
-  return { row, input };
+  return { row: fieldRow(label, input), input };
 }
 
-function openMetadataEditor(game) {
-  if (!requireWrites()) return;
+function selectBox(ariaLabel, entries, selected) {
+  const select = el('select');
+  select.setAttribute('aria-label', ariaLabel);
+  for (const [value, text] of entries) {
+    const option = el('option', '', text);
+    option.value = String(value);
+    option.selected = String(value) === String(selected);
+    select.append(option);
+  }
+  return select;
+}
+
+/* One picker for cover art and screenshots: preview, file choice, libretro
+   lookup and a status line. Keeps the pending blob and object URL in sync. */
+function artField(game, options) {
+  const {
+    kind,
+    title,
+    emptyLabel,
+    hint,
+    fallback,
+    fetchStatus,
+    disabledTitle,
+    isCurrent,
+    fetchArt,
+    matchLabel = (art) => `Matched ${art.name}`,
+  } = options;
+
+  const row = el('div', 'cover-edit');
+  const preview = el('div', 'cover-preview');
+  const image = el('img');
+  image.alt = '';
+  image.style.display = 'none';
+  const empty = el('span', '', emptyLabel);
+  preview.append(image, empty);
+  row.append(preview);
 
   let objectUrl = null;
-  function discard() {
-    if (objectUrl) {
-      URL.revokeObjectURL(objectUrl);
-      objectUrl = null;
-    }
-    if (shotObjectUrl) {
-      URL.revokeObjectURL(shotObjectUrl);
-      shotObjectUrl = null;
-    }
-    closeModal();
-  }
-
-  const modal = el('div', 'modal editor');
-  const head = el('div', 'modal-head');
-  const headText = el('div');
-  headText.append(el('h2', '', 'Edit metadata'));
-  headText.append(el('p', '', 'Saved to the ROM folder as gamelist.xml, so it survives rescans.'));
-  head.append(headText);
-  const close = el('button', 'icon-btn', '×');
-  close.type = 'button';
-  close.setAttribute('aria-label', 'Close');
-  close.addEventListener('click', discard);
-  head.append(close);
-  modal.append(head);
-
-  const body = el('div', 'modal-body');
-
-  /* cover art */
-  const coverRow = el('div', 'cover-edit');
-  const preview = el('div', 'cover-preview');
-  const previewImage = el('img');
-  previewImage.alt = '';
-  previewImage.style.display = 'none';
-  const previewEmpty = el('span', '', 'No cover');
-  preview.append(previewImage, previewEmpty);
-  coverRow.append(preview);
-
-  let pendingArt = null;
-  function showPreview(url, isObjectUrl = false) {
+  function show(url, isObjectUrl = false) {
     if (objectUrl && objectUrl !== url) {
       URL.revokeObjectURL(objectUrl);
       objectUrl = null;
     }
     if (!url) {
-      previewImage.style.display = 'none';
-      previewImage.removeAttribute('src');
-      previewEmpty.style.display = '';
+      image.style.display = 'none';
+      image.removeAttribute('src');
+      empty.style.display = '';
       return;
     }
     if (isObjectUrl) objectUrl = url;
-    previewImage.src = url;
-    previewImage.style.display = '';
-    previewEmpty.style.display = 'none';
+    image.src = url;
+    image.style.display = '';
+    empty.style.display = 'none';
   }
-  if (game.art && game.art.box) {
-    previewImage.src = artUrl(game, 'box');
-    previewImage.style.display = '';
-    previewEmpty.style.display = 'none';
-  }
-
-  const coverControls = el('div', 'cover-controls');
-  coverControls.append(el('small', '', 'Cover art'));
-  const coverButtons = el('div', 'cover-row');
-  const chooseCover = el('button', 'btn tiny ghost', 'Choose image');
-  chooseCover.type = 'button';
-  const fetchCover = el('button', 'btn tiny ghost', 'Fetch from libretro');
-  fetchCover.type = 'button';
-  fetchCover.disabled = !LIBRETRO_REPOS[game.platform];
-  if (!LIBRETRO_REPOS[game.platform])
-    fetchCover.title = 'No cover source for this console yet';
-  coverButtons.append(chooseCover, fetchCover);
-  coverControls.append(coverButtons);
-  const coverStatus = el('small', 'cover-status', LIBRETRO_REPOS[game.platform]
-    ? 'Uses the libretro-thumbnails project. No account or API key needed.'
-    : 'Upload an image or place artwork next to the ROM.');
-  coverControls.append(coverStatus);
-  const coverInput = el('input');
-  coverInput.type = 'file';
-  coverInput.accept = 'image/png,image/jpeg,image/webp,image/gif';
-  coverInput.className = 'hidden';
-  coverControls.append(coverInput);
-  coverRow.append(coverControls);
-  body.append(coverRow);
-
-  /* screenshot */
-  const shotRow = el('div', 'cover-edit');
-  const shotPreview = el('div', 'cover-preview');
-  const shotImage = el('img');
-  shotImage.alt = '';
-  shotImage.style.display = 'none';
-  const shotEmpty = el('span', '', 'No screenshot');
-  shotPreview.append(shotImage, shotEmpty);
-  shotRow.append(shotPreview);
-
-  let pendingScreenshot = null;
-  let shotObjectUrl = null;
-  function showShotPreview(url, isObjectUrl = false) {
-    if (shotObjectUrl && shotObjectUrl !== url) {
-      URL.revokeObjectURL(shotObjectUrl);
-      shotObjectUrl = null;
-    }
-    if (!url) {
-      shotImage.style.display = 'none';
-      shotImage.removeAttribute('src');
-      shotEmpty.style.display = '';
-      return;
-    }
-    if (isObjectUrl) shotObjectUrl = url;
-    shotImage.src = url;
-    shotImage.style.display = '';
-    shotEmpty.style.display = 'none';
-  }
-  if (game.art && game.art.screenshot) {
-    shotImage.src = artUrl(game, 'screenshot');
-    shotImage.style.display = '';
-    shotEmpty.style.display = 'none';
+  if (isCurrent) {
+    image.src = artUrl(game, kind);
+    image.style.display = '';
+    empty.style.display = 'none';
   }
 
-  const shotControls = el('div', 'cover-controls');
-  shotControls.append(el('small', '', 'Screenshot'));
-  const shotButtons = el('div', 'cover-row');
-  const chooseShot = el('button', 'btn tiny ghost', 'Choose image');
-  chooseShot.type = 'button';
-  const fetchShot = el('button', 'btn tiny ghost', 'Fetch from libretro');
-  fetchShot.type = 'button';
-  fetchShot.disabled = !LIBRETRO_REPOS[game.platform];
-  if (!LIBRETRO_REPOS[game.platform])
-    fetchShot.title = 'No screenshot source for this console yet';
-  shotButtons.append(chooseShot, fetchShot);
-  shotControls.append(shotButtons);
-  const shotStatus = el('small', 'cover-status', LIBRETRO_REPOS[game.platform]
-    ? 'In-game snap from libretro-thumbnails; a title screen is used when no snap exists.'
-    : 'Upload an image or place a screenshot next to the ROM.');
-  shotControls.append(shotStatus);
-  const shotInput = el('input');
-  shotInput.type = 'file';
-  shotInput.accept = 'image/png,image/jpeg,image/webp,image/gif';
-  shotInput.className = 'hidden';
-  shotControls.append(shotInput);
-  shotRow.append(shotControls);
-  body.append(shotRow);
+  const controls = el('div', 'cover-controls');
+  controls.append(el('small', '', title));
+  const buttons = el('div', 'cover-row');
+  const choose = btn('btn tiny ghost', 'Choose image');
+  const fetch = btn('btn tiny ghost', 'Fetch from libretro');
+  fetch.disabled = !LIBRETRO_REPOS[game.platform];
+  if (fetch.disabled) fetch.title = disabledTitle;
+  buttons.append(choose, fetch);
+  controls.append(buttons);
+  const status = el('small', 'cover-status',
+    LIBRETRO_REPOS[game.platform] ? hint : fallback);
+  const input = el('input');
+  input.type = 'file';
+  input.accept = 'image/png,image/jpeg,image/webp,image/gif';
+  input.className = 'hidden';
+  controls.append(status, input);
+  row.append(controls);
 
-  chooseShot.addEventListener('click', () => shotInput.click());
-  shotInput.addEventListener('change', () => {
-    const file = shotInput.files && shotInput.files[0];
+  const field = {
+    row,
+    pending: null,
+    dispose() {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      objectUrl = null;
+    },
+  };
+
+  choose.addEventListener('click', () => input.click());
+  input.addEventListener('change', () => {
+    const file = input.files && input.files[0];
     if (!file) return;
     if (!file.type.startsWith('image/')) {
       toast('Choose an image file', 'error');
       return;
     }
-    pendingScreenshot = { blob: file, extension: imageExtension(file.name) };
-    showShotPreview(URL.createObjectURL(file), true);
-    shotStatus.textContent = `${file.name} · ready to save`;
+    field.pending = { blob: file, extension: imageExtension(file.name) };
+    show(URL.createObjectURL(file), true);
+    status.textContent = `${file.name} · ready to save`;
   });
-  fetchShot.addEventListener('click', async () => {
-    fetchShot.disabled = true;
-    const label = fetchShot.textContent;
-    fetchShot.textContent = 'Fetching…';
-    shotStatus.textContent = 'Looking through libretro screenshots…';
+  fetch.addEventListener('click', async () => {
+    fetch.disabled = true;
+    const label = fetch.textContent;
+    fetch.textContent = 'Fetching…';
+    status.textContent = fetchStatus;
     try {
-      const art = await fetchLibretroArt(game, 'screenshot');
-      pendingScreenshot = { blob: art.blob, extension: art.extension };
-      showShotPreview(URL.createObjectURL(art.blob), true);
-      shotStatus.textContent = art.sourceKind === 'title'
-        ? `Matched title screen ${art.name}`
-        : `Matched ${art.name}`;
+      const art = await fetchArt();
+      field.pending = { blob: art.blob, extension: art.extension };
+      show(URL.createObjectURL(art.blob), true);
+      status.textContent = matchLabel(art);
     } catch (error) {
-      shotStatus.textContent = error.message;
+      status.textContent = error.message;
       toast(error.message, 'error');
     } finally {
-      fetchShot.disabled = !LIBRETRO_REPOS[game.platform];
-      fetchShot.textContent = label;
+      fetch.disabled = !LIBRETRO_REPOS[game.platform];
+      fetch.textContent = label;
     }
   });
 
+  return field;
+}
+
+function openMetadataEditor(game) {
+  if (!requireWrites()) return;
+
+  const { modal, body, foot, close } = modalShell(
+    'Edit metadata',
+    'Saved to the ROM folder as gamelist.xml, so it survives rescans.',
+    { className: 'editor', onClose: null },
+  );
+
+  const cover = artField(game, {
+    kind: 'box',
+    title: 'Cover art',
+    emptyLabel: 'No cover',
+    hint: 'Uses the libretro-thumbnails project. No account or API key needed.',
+    fallback: 'Upload an image or place artwork next to the ROM.',
+    fetchStatus: 'Looking through libretro box art…',
+    disabledTitle: 'No cover source for this console yet',
+    isCurrent: Boolean(game.art && game.art.box),
+    fetchArt: () => fetchCoverArt(game),
+  });
+  const shot = artField(game, {
+    kind: 'screenshot',
+    title: 'Screenshot',
+    emptyLabel: 'No screenshot',
+    hint: 'In-game snap from libretro-thumbnails; a title screen is used when no snap exists.',
+    fallback: 'Upload an image or place a screenshot next to the ROM.',
+    fetchStatus: 'Looking through libretro screenshots…',
+    disabledTitle: 'No screenshot source for this console yet',
+    isCurrent: Boolean(game.art && game.art.screenshot),
+    fetchArt: () => fetchLibretroArt(game, 'screenshot'),
+    matchLabel: (art) => art.sourceKind === 'title'
+      ? `Matched title screen ${art.name}`
+      : `Matched ${art.name}`,
+  });
+  body.append(cover.row, shot.row);
+
+  function discard() {
+    cover.dispose();
+    shot.dispose();
+    closeModal();
+  }
+  close.addEventListener('click', discard);
+
   const autoBar = el('div', 'auto-bar');
-  const autoButton = el('button', 'btn tiny ghost', '✦ Auto-fill details');
-  autoButton.type = 'button';
+  const autoButton = btn('btn tiny ghost', '✦ Auto-fill details');
   const autoStatus = el('small', 'auto-status',
     'Suggests a release date, companies, genre and description. Only empty fields are filled.');
   autoBar.append(autoButton, autoStatus);
   body.append(autoBar);
 
-  chooseCover.addEventListener('click', () => coverInput.click());
-  coverInput.addEventListener('change', () => {
-    const file = coverInput.files && coverInput.files[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      toast('Choose an image file', 'error');
-      return;
-    }
-    pendingArt = { blob: file, extension: imageExtension(file.name) };
-    const url = URL.createObjectURL(file);
-    showPreview(url, true);
-    coverStatus.textContent = `${file.name} · ready to save`;
-  });
-
-  fetchCover.addEventListener('click', async () => {
-    fetchCover.disabled = true;
-    const label = fetchCover.textContent;
-    fetchCover.textContent = 'Fetching…';
-    coverStatus.textContent = 'Looking through libretro box art…';
-    try {
-      const art = await fetchCoverArt(game);
-      pendingArt = { blob: art.blob, extension: art.extension };
-      const url = URL.createObjectURL(art.blob);
-      showPreview(url, true);
-      coverStatus.textContent = `Matched ${art.name}`;
-    } catch (error) {
-      coverStatus.textContent = error.message;
-      toast(error.message, 'error');
-    } finally {
-      fetchCover.disabled = !LIBRETRO_REPOS[game.platform];
-      fetchCover.textContent = label;
-    }
-  });
-
   const titleField = textField('Title', game.title);
   body.append(titleField.row);
 
-  const consoleField = el('div', 'form-row');
-  consoleField.append(el('label', '', 'Console'));
-  const consoleSelect = el('select');
-  consoleSelect.setAttribute('aria-label', 'Console');
-  const platformOptions = state.platforms.slice().sort((a, b) =>
-    a.name.localeCompare(b.name));
-  for (const platform of platformOptions) {
-    const option = el('option', '', platform.name);
-    option.value = platform.slug;
-    if (platform.slug === game.platform) option.selected = true;
-    consoleSelect.append(option);
-  }
-  consoleField.append(consoleSelect);
+  const consoleSelect = selectBox('Console',
+    state.platforms
+      .slice()
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((platform) => [platform.slug, platform.name]),
+    game.platform,
+  );
 
   const dateField = textField('Release date', game.releaseDate, '1996-08-01 or 1996');
   const regionField = textField('Region', game.region, 'USA, Europe, Japan…');
   const splitOne = el('div', 'form-split three');
-  splitOne.append(consoleField, dateField.row, regionField.row);
+  splitOne.append(fieldRow('Console', consoleSelect), dateField.row, regionField.row);
   body.append(splitOne);
 
   const developerField = textField('Developer', game.developer);
@@ -2714,16 +3471,9 @@ function openMetadataEditor(game) {
     }
   });
 
-  modal.append(body);
-
-  const foot = el('div', 'modal-foot');
-  const cancel = el('button', 'btn ghost', 'Cancel');
-  cancel.type = 'button';
-  cancel.addEventListener('click', discard);
-  const save = el('button', 'btn primary', 'Save metadata');
-  save.type = 'button';
-  foot.append(cancel, save);
-  modal.append(foot);
+  const { primary: save } = modalButtons(foot, 'Save metadata', {
+    onCancel: discard,
+  });
 
   save.addEventListener('click', async () => {
     const title = titleField.input.value.trim();
@@ -2754,10 +3504,8 @@ function openMetadataEditor(game) {
       await api(`/api/games/${game.id}/metadata?${query}`, {
         method: 'POST',
       });
-      for (const [kind, pending] of [
-        ['box', pendingArt],
-        ['screenshot', pendingScreenshot],
-      ]) {
+      for (const [kind, field] of [['box', cover], ['screenshot', shot]]) {
+        const pending = field.pending;
         if (!pending) continue;
         const response = await fetch(
           `/api/games/${game.id}/art?kind=${kind}&ext=${encodeURIComponent(pending.extension)}`,
@@ -2770,12 +3518,11 @@ function openMetadataEditor(game) {
         }
         state.artStamp = Date.now();
       }
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-      if (shotObjectUrl) URL.revokeObjectURL(shotObjectUrl);
+      const hadArt = Boolean(cover.pending || shot.pending);
+      cover.dispose();
+      shot.dispose();
       closeModal();
-      toast(pendingArt || pendingScreenshot
-        ? 'Metadata and artwork saved'
-        : 'Metadata saved', 'success');
+      toast(hadArt ? 'Metadata and artwork saved' : 'Metadata saved', 'success');
       await loadGames(true);
       await refreshCounts();
     } catch (error) {
@@ -2814,30 +3561,27 @@ async function fetchMissingArtwork() {
     return;
   }
   const imageCount = missing.reduce((sum, entry) => sum + entry.kinds.length, 0);
-  if (!confirm(`Fetch ${imageCount} missing image${imageCount === 1 ? '' : 's'} for ${missing.length} game${missing.length === 1 ? '' : 's'}? This queries libretro-thumbnails on GitHub.`)) return;
+  const proceed = await confirmAction({
+    title: 'Fetch missing artwork',
+    message: `Fetch ${imageCount} missing image${imageCount === 1 ? '' : 's'} ` +
+      `for ${missing.length} game${missing.length === 1 ? '' : 's'}? ` +
+      'This queries libretro-thumbnails on GitHub.',
+    confirmLabel: 'Fetch',
+  });
+  if (!proceed) return;
 
-  const modal = el('div', 'modal');
-  const head = el('div', 'modal-head');
-  const headText = el('div');
-  headText.append(el('h2', '', 'Fetching artwork'));
-  headText.append(el('p', '',
-    `Matching ${imageCount} image${imageCount === 1 ? '' : 's'} across ${missing.length} game${missing.length === 1 ? '' : 's'} against libretro-thumbnails.`));
-  head.append(headText);
-  const close = el('button', 'icon-btn', '×');
-  close.type = 'button';
-  close.setAttribute('aria-label', 'Close');
-  close.addEventListener('click', closeModal);
-  head.append(close);
-  modal.append(head);
+  const { modal, body } = modalShell(
+    'Fetching artwork',
+    `Matching ${imageCount} image${imageCount === 1 ? '' : 's'} across ${missing.length} game${missing.length === 1 ? '' : 's'} against libretro-thumbnails.`,
+    { footer: false },
+  );
 
-  const body = el('div', 'modal-body');
   const status = el('p', 'scrape-status', 'Starting…');
   const progress = el('div', 'progress');
   const bar = el('div');
   progress.append(bar);
   const log = el('div', 'scrape-log');
   body.append(status, progress, log);
-  modal.append(body);
   openModal(modal);
 
   let covers = 0;
@@ -2972,20 +3716,18 @@ async function openMetadataQueue(games) {
   const candidates = pending.slice(0, MAX_LOOKUPS);
   const truncated = pending.length > candidates.length;
 
-  const modal = el('div', 'modal wide');
-  const head = el('div', 'modal-head');
-  const headText = el('div');
-  headText.append(el('h2', '', 'Fill metadata'));
-  headText.append(el('p', '', `Looking up ${candidates.length} game${candidates.length === 1 ? '' : 's'} on Wikidata and Wikipedia.` +
-    (truncated ? ` ${pending.length - candidates.length} more can be done in another batch.` : '')));
-  head.append(headText);
-  const close = el('button', 'icon-btn', '×');
-  close.type = 'button';
-  close.setAttribute('aria-label', 'Close');
-  head.append(close);
-  modal.append(head);
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    closeModal();
+  };
+  const { modal, body, foot } = modalShell(
+    'Fill metadata',
+    `Looking up ${candidates.length} game${candidates.length === 1 ? '' : 's'} on Wikidata and Wikipedia.` +
+      (truncated ? ` ${pending.length - candidates.length} more can be done in another batch.` : ''),
+    { className: 'wide', onClose: stop },
+  );
 
-  const body = el('div', 'modal-body');
   const status = el('p', 'scrape-status', 'Starting…');
   const progress = el('div', 'progress');
   const bar = el('div');
@@ -2993,27 +3735,12 @@ async function openMetadataQueue(games) {
   body.append(status, progress);
   const results = el('div', 'queue-results');
   body.append(results);
-  modal.append(body);
 
-  const foot = el('div', 'modal-foot');
-  const cancel = el('button', 'btn ghost', 'Close');
-  cancel.type = 'button';
-  foot.append(cancel);
-  const apply = el('button', 'btn primary', 'Apply');
-  apply.type = 'button';
+  const { primary: apply } = modalButtons(foot, 'Apply', {
+    cancelLabel: 'Close',
+    onCancel: stop,
+  });
   apply.disabled = true;
-  foot.append(apply);
-  modal.append(foot);
-
-  let stopped = false;
-  close.addEventListener('click', () => {
-    stopped = true;
-    closeModal();
-  });
-  cancel.addEventListener('click', () => {
-    stopped = true;
-    closeModal();
-  });
   openModal(modal);
 
   const proposals = [];
@@ -3156,28 +3883,21 @@ function openOrganizePreview(library, plan) {
   const moves = plan.moves || [];
   const skips = plan.skips || [];
   const games = plan.moved || 0;
-  const modal = el('div', 'modal');
-  const head = el('div', 'modal-head');
-  const headText = el('div');
-  headText.append(el('h2', '', 'Organize library'));
   const counts = [];
   if (games)
     counts.push(`${games.toLocaleString(UI_LOCALE)} ${games === 1 ? 'game' : 'games'} will move`);
   if (skips.length)
     counts.push(`${skips.length.toLocaleString(UI_LOCALE)} ${skips.length === 1 ? 'item stays' : 'items stay'} in place`);
-  headText.append(el('p', '', counts.length ? `${counts.join(' · ')}.` : 'Everything is already in place.'));
-  head.append(headText);
-  const close = el('button', 'icon-btn', '×');
-  close.type = 'button';
-  close.setAttribute('aria-label', 'Close');
-  close.addEventListener('click', () => {
+  const back = () => {
     closeModal();
     openManage();
-  });
-  head.append(close);
-  modal.append(head);
+  };
+  const { modal, body, foot } = modalShell(
+    'Organize library',
+    counts.length ? `${counts.join(' · ')}.` : 'Everything is already in place.',
+    { onClose: back },
+  );
 
-  const body = el('div', 'modal-body');
   const addList = (title, items, render) => {
     if (!items.length) return;
     body.append(el('div', 'section-title', title));
@@ -3205,17 +3925,13 @@ function openOrganizePreview(library, plan) {
     from: skip.path,
     to: skip.reason,
   }));
-  modal.append(body);
 
-  const foot = el('div', 'modal-foot');
-  const cancel = el('button', 'btn tiny', 'Cancel');
-  cancel.type = 'button';
-  cancel.addEventListener('click', () => {
-    closeModal();
-    openManage();
+  const { cancel, primary: confirmMove } = modalButtons(foot, 'Move files', {
+    cancelLabel: 'Cancel',
+    cancelClass: 'btn tiny',
+    primaryClass: 'btn tiny primary',
+    onCancel: back,
   });
-  const confirmMove = el('button', 'btn tiny primary', 'Move files');
-  confirmMove.type = 'button';
   confirmMove.addEventListener('click', async () => {
     confirmMove.disabled = true;
     cancel.disabled = true;
@@ -3240,9 +3956,6 @@ function openOrganizePreview(library, plan) {
       toast(error.message, 'error');
     }
   });
-  foot.append(cancel);
-  foot.append(confirmMove);
-  modal.append(foot);
 
   openModal(modal);
 }
@@ -3253,20 +3966,11 @@ async function openManage(trigger) {
   if (!requireWrites()) return;
   let libraries = [];
   try { libraries = await api('/api/libraries'); } catch (error) { toast(error.message, 'error'); return; }
-  const modal = el('div', 'modal');
-  const head = el('div', 'modal-head');
-  const headText = el('div');
-  headText.append(el('h2', '', 'Libraries'));
-  headText.append(el('p', '', 'Each library is a folder crom indexes. ROM files are only moved when you organize a library.'));
-  head.append(headText);
-  const close = el('button', 'icon-btn', '×');
-  close.type = 'button';
-  close.setAttribute('aria-label', 'Close');
-  close.addEventListener('click', closeModal);
-  head.append(close);
-  modal.append(head);
+  const { modal, body, foot } = modalShell(
+    'Libraries',
+    'Each library is a folder crom indexes. ROM files are only moved when you organize a library.',
+  );
 
-  const body = el('div', 'modal-body');
   const list = el('div', 'library-list');
   const status = el('p', 'rating-note', '');
   function renderLibraries(items) {
@@ -3282,19 +3986,23 @@ async function openManage(trigger) {
       main.append(el('small', '', library.path));
       row.append(main);
       row.append(el('span', 'lib-count', `${library.count} games`));
-      const organize = el('button', 'btn tiny', 'Organize');
-      organize.type = 'button';
+      const organize = btn('btn tiny', 'Organize');
       organize.addEventListener('click', () => organizeLibrary(library, organize));
       row.append(organize);
-      const remove = el('button', 'btn tiny danger', 'Remove');
-      remove.type = 'button';
+      const remove = btn('btn tiny danger', 'Remove');
       remove.addEventListener('click', async () => {
-        if (!confirm(`Remove the library “${library.name}”? Saves move to the orphaned folder; ROM files stay on disk.`)) return;
+        if (!(await confirmAction({
+          title: 'Remove library',
+          message: `Remove the library “${library.name}”? Saves move to the orphaned folder; ROM files stay on disk.`,
+          confirmLabel: 'Remove',
+          danger: true,
+        }))) return;
         try {
           await api(`/api/remove-library?id=${library.id}`, { method: 'POST' });
           toast('Library removed', 'success');
           libraries = await api('/api/libraries');
           renderLibraries(libraries);
+          document.querySelector('#modal-root .modal-wrap button')?.focus();
           refreshCounts();
           loadGames(true);
         } catch (error) { toast(error.message, 'error'); }
@@ -3306,17 +4014,19 @@ async function openManage(trigger) {
   renderLibraries(libraries);
   body.append(list);
 
-  const maintenance = el('div', 'section-title');
-  maintenance.append(document.createTextNode('Maintenance'));
-  body.append(maintenance);
+  body.append(el('div', 'section-title', 'Maintenance'));
   const maintenanceRow = el('div', 'form-row');
   maintenanceRow.append(el('label', '', 'Reset'));
   const buttons = el('div', 'maintenance-actions');
   const resetButton = (label, question, target, describe, danger, background) => {
-    const button = el('button', `btn tiny${danger ? ' danger' : ''}`, label);
-    button.type = 'button';
+    const button = btn(`btn tiny${danger ? ' danger' : ''}`, label);
     button.addEventListener('click', async () => {
-      if (!confirm(question)) return;
+      if (!(await confirmAction({
+        title: 'Reset',
+        message: question,
+        confirmLabel: 'Reset',
+        danger: true,
+      }))) return;
       button.disabled = true;
       try {
         const query = `/api/reset?target=${target}${background ? '&background=1' : ''}`;
@@ -3368,44 +4078,32 @@ async function openManage(trigger) {
   body.append(maintenanceRow);
   body.append(el('div', 'divider'));
 
-  const formTitle = el('div', 'section-title');
-  formTitle.append(document.createTextNode('Add a library'));
-  body.append(formTitle);
-  const nameRow = el('div', 'form-row');
-  nameRow.append(el('label', '', 'Name'));
+  body.append(el('div', 'section-title', 'Add a library'));
   const name = el('input');
   name.type = 'text';
   name.placeholder = 'e.g. Handhelds';
-  nameRow.append(name);
-  body.append(nameRow);
-  const pathRow = el('div', 'form-row');
-  pathRow.append(el('label', '', 'Folder on the server'));
+  body.append(fieldRow('Name', name));
   const path = el('input');
   path.type = 'text';
   path.placeholder = '/Users/you/ROMs';
-  pathRow.append(path);
-  const hint = el('small', '', 'Use an absolute path. If the folder contains platform subfolders (nes, snes, psx…), crom detects them automatically.');
-  pathRow.append(hint);
-  body.append(pathRow);
+  const hint = el('small', '',
+    'Use an absolute path. If the folder contains platform subfolders (nes, snes, psx…), crom detects them automatically.');
+  body.append(fieldRow('Folder on the server', path, hint));
   body.append(status);
 
   const bulkDivider = el('div', 'divider');
   body.append(bulkDivider);
-  const artTitle = el('div', 'section-title');
-  artTitle.append(document.createTextNode('Bulk tools'));
-  body.append(artTitle);
+  body.append(el('div', 'section-title', 'Bulk tools'));
   const artHelp = el('p', 'manage-help',
     'Fill in missing box art and screenshots from libretro-thumbnails, and suggest dates, companies, genre and descriptions from Wikidata and Wikipedia. Existing values are left alone, matches are shown for review, and everything is saved next to each ROM.');
   body.append(artHelp);
   const artRow = el('div', 'manage-actions');
-  const fetchAll = el('button', 'btn', 'Fetch missing artwork');
-  fetchAll.type = 'button';
+  const fetchAll = btn('btn', 'Fetch missing artwork');
   fetchAll.addEventListener('click', () => {
     closeModal();
     fetchMissingArtwork();
   });
-  const fillDetails = el('button', 'btn', 'Fill missing details');
-  fillDetails.type = 'button';
+  const fillDetails = btn('btn', 'Fill missing details');
   fillDetails.addEventListener('click', async () => {
     closeModal();
     try {
@@ -3419,25 +4117,15 @@ async function openManage(trigger) {
 
   if (libraries.length) {
     body.append(el('div', 'divider'));
-    const biosTitle = el('div', 'section-title');
-    biosTitle.append(document.createTextNode('BIOS'));
-    body.append(biosTitle);
+    body.append(el('div', 'section-title', 'BIOS'));
     body.append(el('p', 'manage-help',
       'Firmware for PlayStation, Sega CD, PC-FX, Saturn, 3DO and Atari Lynx. Files live in the library’s bios/<platform>/ folder and are passed to EmulatorJS automatically.'));
 
     let biosLibrarySelect = null;
     if (libraries.length > 1) {
-      const libRow = el('div', 'form-row');
-      libRow.append(el('label', '', 'Library'));
-      biosLibrarySelect = el('select');
-      biosLibrarySelect.setAttribute('aria-label', 'Library');
-      for (const library of libraries) {
-        const option = el('option', '', library.name);
-        option.value = String(library.id);
-        biosLibrarySelect.append(option);
-      }
-      libRow.append(biosLibrarySelect);
-      body.append(libRow);
+      biosLibrarySelect = selectBox('Library',
+        libraries.map((library) => [library.id, library.name]));
+      body.append(fieldRow('Library', biosLibrarySelect));
     }
 
     const platformRow = el('div', 'form-row');
@@ -3455,13 +4143,10 @@ async function openManage(trigger) {
     const biosFile = el('input');
     biosFile.type = 'file';
     biosFile.className = 'hidden';
-    const chooseBios = el('button', 'btn', 'Choose BIOS file');
-    chooseBios.type = 'button';
-    const uploadBios = el('button', 'btn primary', 'Upload BIOS');
-    uploadBios.type = 'button';
+    const chooseBios = btn('btn', 'Choose BIOS file');
+    const uploadBios = btn('btn primary', 'Upload BIOS');
     uploadBios.disabled = true;
-    const removeBios = el('button', 'btn danger', 'Remove BIOS');
-    removeBios.type = 'button';
+    const removeBios = btn('btn danger', 'Remove BIOS');
     removeBios.disabled = true;
     biosActions.append(chooseBios, uploadBios, removeBios, biosFile);
     body.append(biosActions);
@@ -3570,7 +4255,12 @@ async function openManage(trigger) {
     removeBios.addEventListener('click', async () => {
       const entry = currentBios();
       if (!entry || !entry.present) return;
-      if (!confirm(`Remove ${entry.filename}?`)) return;
+      if (!(await confirmAction({
+        title: 'Remove BIOS',
+        message: `Remove ${entry.filename}?`,
+        confirmLabel: 'Remove',
+        danger: true,
+      }))) return;
       try {
         const params = new URLSearchParams({
           platform: entry.platform,
@@ -3579,6 +4269,7 @@ async function openManage(trigger) {
         await api(`/api/bios?${queryString(params)}`, { method: 'DELETE' });
         toast('BIOS removed', 'success');
         await refreshBios(entry.platform);
+        document.querySelector('#modal-root .modal-wrap button')?.focus();
       } catch (error) {
         toast(error.message, 'error');
       }
@@ -3587,14 +4278,7 @@ async function openManage(trigger) {
     refreshBios().catch((error) => toast(error.message, 'error'));
   }
 
-  modal.append(body);
-
-  const foot = el('div', 'modal-foot');
-  const cancel = el('button', 'btn ghost', 'Close');
-  cancel.type = 'button';
-  cancel.addEventListener('click', closeModal);
-  const submit = el('button', 'btn primary', 'Add library');
-  submit.type = 'button';
+  const submit = btn('btn primary', 'Add library');
   submit.addEventListener('click', async () => {
     if (!name.value.trim() || !path.value.trim()) {
       toast('Name and folder are required', 'error');
@@ -3623,8 +4307,7 @@ async function openManage(trigger) {
   const formActions = el('div', 'form-actions');
   formActions.append(submit);
   body.insertBefore(formActions, bulkDivider);
-  foot.append(cancel);
-  modal.append(foot);
+  foot.append(btn('btn ghost', 'Close', closeModal));
 
   openModal(modal, trigger);
 }
@@ -3633,15 +4316,58 @@ async function openManage(trigger) {
 
 /* A scan runs in the background so a large library cannot hold the request
    open past a proxy timeout. Poll the status endpoint until it finishes. */
+function setScanStatus(visible, text) {
+  const bar = $('#scan-status');
+  if (!bar) return;
+  bar.classList.toggle('hidden', !visible);
+  if (text !== undefined) {
+    const label = $('#scan-status-text');
+    if (label) label.textContent = text;
+  }
+  if (!visible) {
+    const cancel = $('#scan-cancel');
+    if (cancel) {
+      cancel.disabled = false;
+      cancel.textContent = 'Cancel';
+    }
+  }
+}
+
+function scanSummary(status) {
+  const bits = [
+    `${Number(status.games || 0).toLocaleString(UI_LOCALE)} games indexed`,
+  ];
+  if (status.added) bits.push(`${status.added} added`);
+  if (status.removed) bits.push(`${status.removed} removed`);
+  if (status.moved) bits.push(`${status.moved} moved`);
+  if (status.skipped) bits.push(`${status.skipped} skipped`);
+  return bits.join(' · ');
+}
+
+async function cancelScan() {
+  const button = $('#scan-cancel');
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'Cancelling…';
+  }
+  try {
+    await api('/api/scan/cancel', { method: 'POST' });
+  } catch (error) {
+    if (error.status !== 409) toast(error.message, 'error');
+  }
+}
+
 async function waitForScan(button) {
   let status = null;
   for (let i = 0; i < 1200; i++) {
     await new Promise((resolve) => setTimeout(resolve, 700));
     status = await api('/api/scan');
-    if (button) {
-      button.title = status.running
-        ? `Indexing… ${status.games.toLocaleString(UI_LOCALE)} games`
-        : '';
+    if (status.running) {
+      const text = `Indexing… ${Number(status.games || 0).toLocaleString(UI_LOCALE)} games`;
+      setScanStatus(true, text);
+      if (button) button.title = text;
+    } else if (button) {
+      button.title = '';
     }
     if (!status.running) break;
   }
@@ -3659,6 +4385,7 @@ async function rescan() {
   const button = $('#scan-btn');
   button.classList.add('spinning');
   button.disabled = true;
+  setScanStatus(true, 'Starting scan…');
   toast('Rescanning libraries…');
   try {
     try {
@@ -3668,12 +4395,14 @@ async function rescan() {
       if (error.status !== 409) throw error;
     }
     const status = await waitForScan(button);
-    toast(`Scan complete — ${status.games.toLocaleString(UI_LOCALE)} games indexed`, 'success');
+    toast(`Scan complete — ${scanSummary(status)}`, 'success');
     await refreshCounts();
     await loadGames(true);
   } catch (error) {
-    toast(error.message, 'error');
+    if (/cancel/i.test(error.message)) toast('Scan cancelled');
+    else toast(error.message, 'error');
   } finally {
+    setScanStatus(false);
     button.classList.remove('spinning');
     button.disabled = false;
     button.title = 'Rescan libraries';
@@ -3708,6 +4437,7 @@ function syncSearchClear() {
 }
 
 function bindEvents() {
+  bindDropUpload();
   let searchTimer = null;
   const searchInput = $('#search-input');
   const clearSearch = () => {
@@ -3719,6 +4449,7 @@ function bindEvents() {
     syncSearchClear();
     showSearchChrome();
     renderHead();
+    syncUrl('replace');
     searchInput.focus();
   };
   const runSearch = () => {
@@ -3731,8 +4462,10 @@ function bindEvents() {
       state.total = 0;
       showSearchChrome();
       renderHead();
+      syncUrl('replace');
       return;
     }
+    syncUrl('replace');
     loadGames(true);
   };
   $('#search-clear')?.addEventListener('click', clearSearch);
@@ -3757,8 +4490,15 @@ function bindEvents() {
   $('#platform-filter').addEventListener('change', (event) => {
     setFilters({ platform: event.target.value, favorite: false, status: '' });
   });
+  $('#library-filter')?.addEventListener('change', (event) => {
+    setFilters({ library: Number(event.target.value) || 0 });
+  });
   $('#sort').addEventListener('change', (event) => {
     state.filters.sort = event.target.value;
+    state.selected.clear();
+    state.lastSelectedIndex = -1;
+    if (state.selectMode) renderBulkBar();
+    syncUrl('push');
     renderChips();
     loadGames(true);
   });
@@ -3777,6 +4517,7 @@ function bindEvents() {
   $('#load-more').addEventListener('click', () => loadGames(false));
   $('#upload-btn').addEventListener('click', openUpload);
   $('#scan-btn').addEventListener('click', rescan);
+  $('#scan-cancel')?.addEventListener('click', cancelScan);
   $('#select-btn').addEventListener('click', () => setSelectMode(!state.selectMode));
   $('#manage-btn').addEventListener('click', () => openManage($('#manage-btn')));
   $('#empty-action').addEventListener('click', () => {
@@ -3785,17 +4526,30 @@ function bindEvents() {
       clearSearch();
       return;
     }
-    const hasFilters = state.filters.q || state.filters.platform || state.filters.favorite || state.filters.status || state.filters.sort === 'recent';
+    const hasFilters = state.filters.q || state.filters.platform || state.filters.library || state.filters.favorite || state.filters.status || state.filters.sort === 'recent';
     if (hasFilters) {
       $('#search-input').value = '';
       state.filters = { platform: '', q: '', favorite: false, status: '', sort: 'title', library: 0 };
       $('#sort').value = 'title';
+      syncFilterControls();
       renderNav();
       renderChips();
+      syncUrl('push');
       loadGames(true);
+      syncPageHead();
+      focusPage();
     } else {
       openUpload();
     }
+  });
+
+  window.addEventListener('popstate', () => {
+    readUrl();
+    validateFilters();
+    syncFilterControls();
+    applyPage(state.page);
+    syncPageHead();
+    focusPage();
   });
 
   window.addEventListener('pageshow', (event) => {
@@ -3821,6 +4575,69 @@ function bindEvents() {
       else setPage('search');
     }
   });
+
+  document.addEventListener('focusin', (event) => {
+    const hit = event.target.closest?.('.card-hit, .row-hit');
+    if (!hit) return;
+    const container = hit.closest('#grid, #home');
+    if (!container) return;
+    const card = hit.closest('[data-id]');
+    if (card) state.cardFocusId = card.dataset.id;
+    setRovingTabindex(container, hit);
+  });
+
+  document.addEventListener('keydown', (event) => {
+    const hit = event.target.closest?.('.card-hit, .row-hit');
+    if (!hit) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const container = hit.closest('#grid, #home');
+    if (!container) return;
+    const hits = cardHits(container);
+    const index = hits.indexOf(hit);
+    if (index < 0) return;
+    if (event.key === 'f' || event.key === 'F') {
+      const favorite = hit.closest('[data-id]')
+        ?.querySelector('.fav-btn, .row-fav');
+      if (favorite) {
+        event.preventDefault();
+        favorite.click();
+      }
+      return;
+    }
+    if (event.key === ' ' && hit.tagName === 'A') {
+      event.preventDefault();
+      hit.click();
+      return;
+    }
+    let next = null;
+    if (event.key === 'ArrowLeft') next = hits[index - 1] || null;
+    else if (event.key === 'ArrowRight') next = hits[index + 1] || null;
+    else if (event.key === 'Home') next = hits[0];
+    else if (event.key === 'End') next = hits[hits.length - 1];
+    else if (event.key === 'ArrowUp') next = nearestCard(hits, hit, -1);
+    else if (event.key === 'ArrowDown') next = nearestCard(hits, hit, 1);
+    if (!next) return;
+    event.preventDefault();
+    next.focus();
+  });
+
+  let jumpFrame = 0;
+  const syncJump = () => {
+    if (jumpFrame) return;
+    jumpFrame = requestAnimationFrame(() => {
+      jumpFrame = 0;
+      updateJumpActive();
+      showJump(1800);
+    });
+  };
+  window.addEventListener('scroll', syncJump, { passive: true });
+  window.addEventListener('resize', syncJump);
+  document.addEventListener('pointermove', (event) => {
+    if (event.pointerType !== 'mouse') return;
+    if (!isSectioned() || !state.games.length) return;
+    if (event.clientX >= window.innerWidth - 56) showJump(900);
+  }, { passive: true });
+  bindJumpIndex();
 }
 
 /* ---------- start ---------- */
@@ -3828,4 +4645,9 @@ function bindEvents() {
 syncViewButtons();
 bindEvents();
 window.addEventListener('resize', scheduleGridJustify);
+if ('serviceWorker' in navigator) {
+  /* Installed apps get the standalone window; plain HTTP LAN visits simply
+     fail the registration and keep working as a website. */
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
 loadAll();

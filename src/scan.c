@@ -102,6 +102,8 @@ typedef struct {
     int sort;
     long moved;
     long skipped;
+    long added;
+    long removed;
     char **moved_paths;
     size_t moved_path_count;
     size_t moved_path_capacity;
@@ -3291,7 +3293,8 @@ int organize_library(const char *root, int dry_run, organize_plan_t *plan,
 
 int scan_library(crom_db *database, long library_id, const char *root,
                  int sort, const scan_progress *progress, long *games,
-                 long *moved, long *skipped, char *error, size_t error_size)
+                 long *moved, long *skipped, long *added, long *removed,
+                 char *error, size_t error_size)
 {
     char canonical[CROM_PATH_MAX];
     if (!realpath(root, canonical)) {
@@ -3377,6 +3380,11 @@ int scan_library(crom_db *database, long library_id, const char *root,
             return -1;
         }
         const game_t *game = &context.collected[i];
+        /* The writer is an upsert, so an empty id only means "not adopted
+           from a rename". A path that was absent from the pre-scan index is
+           the real signal for a new game. */
+        if (!game->id && !index_find(&context, game->path))
+            ++context.added;
         int written = game->id
             ? db_update_game_row(context.update, game->id, context.scan_id,
                                  game)
@@ -3413,7 +3421,7 @@ int scan_library(crom_db *database, long library_id, const char *root,
     }
     scanned_games_free(&context);
     if (db_end_scan(database, context.statement, library_id, context.scan_id,
-                    error, error_size) != 0) {
+                    &context.removed, error, error_size) != 0) {
         table_free(&context.entries);
         dir_cache_flush(&context);
         index_free(&context);
@@ -3429,6 +3437,10 @@ int scan_library(crom_db *database, long library_id, const char *root,
         *moved = context.moved;
     if (skipped)
         *skipped = context.skipped;
+    if (added)
+        *added = context.added;
+    if (removed)
+        *removed = context.removed;
     index_free(&context);
     return 0;
 }

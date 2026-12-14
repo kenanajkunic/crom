@@ -776,10 +776,11 @@ void db_content_matches_free(content_match *matches, size_t count)
 }
 
 int db_end_scan(crom_db *database, sqlite3_stmt *statement, long library_id,
-                long scan_id, char *error, size_t error_size)
+                long scan_id, long *removed, char *error, size_t error_size)
 {
     sqlite3_finalize(statement);
     sqlite3_stmt *cleanup = NULL;
+    long deleted = 0;
     if (sqlite3_prepare_v2(database->db,
             "DELETE FROM games WHERE library_id=?1 AND scan_id<>?2", -1,
             &cleanup, NULL) != SQLITE_OK) {
@@ -790,6 +791,8 @@ int db_end_scan(crom_db *database, sqlite3_stmt *statement, long library_id,
     sqlite3_bind_int64(cleanup, 1, library_id);
     sqlite3_bind_int64(cleanup, 2, scan_id);
     int result = sqlite3_step(cleanup);
+    if (result == SQLITE_DONE)
+        deleted = sqlite3_changes(database->db);
     sqlite3_finalize(cleanup);
     if (result != SQLITE_DONE) {
         set_db_error(error, error_size, database->db, "cannot clean index");
@@ -835,6 +838,8 @@ int db_end_scan(crom_db *database, sqlite3_stmt *statement, long library_id,
         sqlite3_exec(database->db, "ROLLBACK", NULL, NULL, NULL);
         return -1;
     }
+    if (removed)
+        *removed = deleted;
     return 0;
 }
 

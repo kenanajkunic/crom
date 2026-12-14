@@ -99,7 +99,7 @@ int db_begin_scan(crom_db *database, long library_id, long *scan_id,
 int db_write_game(sqlite3_stmt *statement, long library_id, long scan_id,
                   const game_t *game);
 int db_end_scan(crom_db *database, sqlite3_stmt *statement, long library_id,
-                long scan_id, char *error, size_t error_size);
+                long scan_id, long *removed, char *error, size_t error_size);
 int db_abort_scan(crom_db *database, sqlite3_stmt *statement);
 int db_get_game(crom_db *database, long id, game_t *game,
                 char *error, size_t error_size);
@@ -206,7 +206,8 @@ typedef struct {
 
 int scan_library(crom_db *database, long library_id, const char *root,
                  int sort, const scan_progress *progress, long *games,
-                 long *moved, long *skipped, char *error, size_t error_size);
+                 long *moved, long *skipped, long *added, long *removed,
+                 char *error, size_t error_size);
 int scan_library_signature(const char *root, unsigned long long *signature);
 
 /* ---- library organizer ----------------------------------------------- */

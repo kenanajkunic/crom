@@ -962,8 +962,8 @@ static enum MHD_Result serve_file(struct MHD_Connection *connection,
 
 static int scan_one_library(library_t *library, int sort,
                             const scan_progress *progress, long *games,
-                            long *moved, long *skipped, char *error,
-                            size_t error_size)
+                            long *moved, long *skipped, long *added,
+                            long *removed, char *error, size_t error_size)
 {
     pthread_mutex_lock(&scan_mutex);
     long organized = 0;
@@ -987,8 +987,8 @@ static int scan_one_library(library_t *library, int sort,
     long scan_moved = 0;
     long scan_skipped = 0;
     int result = scan_library(&view, library->id, library->path, 0, progress,
-                              games, &scan_moved, &scan_skipped, error,
-                              error_size);
+                              games, &scan_moved, &scan_skipped, added,
+                              removed, error, error_size);
     pthread_mutex_unlock(&scan_mutex);
     if (result == 0) {
         if (moved)
@@ -1001,12 +1001,15 @@ static int scan_one_library(library_t *library, int sort,
 
 static int scan_libraries(long only_id, int sort,
                           const scan_progress *progress, long *total,
-                          long *moved, long *skipped, char *error,
-                          size_t error_size, int verbose)
+                          long *moved, long *skipped, long *added,
+                          long *removed, char *error, size_t error_size,
+                          int verbose)
 {
     long sum = 0;
     long moved_sum = 0;
     long skipped_sum = 0;
+    long added_sum = 0;
+    long removed_sum = 0;
     int failed = 0;
     char last_error[512] = {0};
     size_t count = 0;
@@ -1022,9 +1025,12 @@ static int scan_libraries(long only_id, int sort,
         long games = 0;
         long library_moved = 0;
         long library_skipped = 0;
+        long library_added = 0;
+        long library_removed = 0;
         char message[512] = {0};
         if (scan_one_library(&snapshot[i], sort, progress, &games,
-                             &library_moved, &library_skipped, message,
+                             &library_moved, &library_skipped, &library_added,
+                             &library_removed, message,
                              sizeof(message)) != 0) {
             failed = 1;
             snprintf(last_error, sizeof(last_error), "%s", message);
@@ -1035,6 +1041,8 @@ static int scan_libraries(long only_id, int sort,
         sum += games;
         moved_sum += library_moved;
         skipped_sum += library_skipped;
+        added_sum += library_added;
+        removed_sum += library_removed;
         if (verbose)
             fprintf(stderr, "crom: %s: %ld games\n", snapshot[i].name, games);
     }
@@ -1045,6 +1053,10 @@ static int scan_libraries(long only_id, int sort,
         *moved = moved_sum;
     if (skipped)
         *skipped = skipped_sum;
+    if (added)
+        *added = added_sum;
+    if (removed)
+        *removed = removed_sum;
     if (failed) {
         if (error && error_size)
             snprintf(error, error_size, "%s",
@@ -1327,8 +1339,8 @@ static void *watch_libraries(void *unused)
         for (size_t i = 0; i < changed_count; ++i) {
             long total = 0;
             char error[512] = {0};
-            if (scan_libraries(changed[i], 0, NULL, &total, NULL, NULL, error,
-                               sizeof(error), 0) != 0) {
+            if (scan_libraries(changed[i], 0, NULL, &total, NULL, NULL, NULL, NULL,
+                               error, sizeof(error), 0) != 0) {
                 fprintf(stderr, "crom: watcher scan failed: %s\n",
                         error[0] ? error : "unknown error");
             } else {
@@ -1552,6 +1564,7 @@ static int safe_static_path(const char *url, char *relative, size_t capacity,
         (strcasecmp(extension, ".js") == 0 ||
          strcasecmp(extension, ".css") == 0 ||
          strcasecmp(extension, ".html") == 0 ||
+         strcasecmp(extension, ".webmanifest") == 0 ||
          strcasecmp(extension, ".svg") == 0))
         *no_cache = 1;
     return 0;
@@ -2734,6 +2747,65 @@ static enum MHD_Result api_update_user(struct MHD_Connection *connection,
     return send_ok(connection);
 }
 
+/* Bulk version of /api/games/<id>/user for the selection bar. Ids arrive as
+   a comma-separated list so a 500-game selection is one request instead of
+   500. The client chunks larger selections. */
+static enum MHD_Result api_bulk_user(struct MHD_Connection *connection)
+{
+    const char *ids_text = query_value(connection, "ids");
+    if (!ids_text || !*ids_text)
+        return send_error(connection, MHD_HTTP_BAD_REQUEST, "ids required");
+    const char *favorite = query_value(connection, "favorite");
+    const char *status = query_value(connection, "status");
+    const char *rating = query_value(connection, "rating");
+    const char *notes = query_value(connection, "notes");
+    char error[512] = {0};
+    long updated = 0;
+    long skipped = 0;
+    long count = 0;
+    const char *cursor = ids_text;
+    while (*cursor) {
+        char *end = NULL;
+        errno = 0;
+        long id = strtol(cursor, &end, 10);
+        if (end == cursor || errno != 0 || id <= 0)
+            return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                              "invalid ids");
+        if (++count > 2000)
+            return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                              "too many ids");
+        int result = db_update_user(&database, id, favorite, status, rating,
+                                    notes, 0, 0, error, sizeof(error));
+        if (result == 1) {
+            ++skipped;
+        } else if (result == 2) {
+            return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                              error[0] ? error : "invalid status");
+        } else if (result != 0) {
+            return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                              error[0] ? error : "cannot update game");
+        } else {
+            ++updated;
+        }
+        cursor = end;
+        if (*cursor == ',') {
+            ++cursor;
+            if (!*cursor)
+                return send_error(connection, MHD_HTTP_BAD_REQUEST,
+                                  "invalid ids");
+        } else if (*cursor) {
+            return send_error(connection, MHD_HTTP_BAD_REQUEST, "invalid ids");
+        }
+    }
+    strbuf body;
+    sb_init(&body);
+    sb_printf(&body, "{\"ok\":true,\"updated\":%ld,\"skipped\":%ld}", updated,
+              skipped);
+    enum MHD_Result queued = send_json(connection, MHD_HTTP_OK, &body);
+    sb_free(&body);
+    return queued;
+}
+
 static void replace_text(char **field, const char *value)
 {
     if (!value)
@@ -3432,6 +3504,119 @@ static enum MHD_Result api_download_save(struct MHD_Connection *connection,
     return result;
 }
 
+/* Package a game's battery saves and save states so a backup is one
+   download instead of one per file. History versions are intentionally left
+   out; the current files are what a player wants to move. */
+static enum MHD_Result api_saves_zip(struct MHD_Connection *connection, long id)
+{
+    if (!db_game_exists(&database, id))
+        return send_error(connection, MHD_HTTP_NOT_FOUND, "game not found");
+    char relative[CROM_PATH_MAX];
+    char directory[CROM_PATH_MAX];
+    snprintf(relative, sizeof(relative), "saves/%ld", id);
+    if (make_path(database.state_dir, relative, directory, sizeof(directory)) != 0)
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          "cannot resolve saves");
+    zip_entry_t *entries = NULL;
+    char **paths = NULL;
+    char **names = NULL;
+    size_t count = 0;
+    size_t capacity = 0;
+    static const char *kinds[] = {"save", "state"};
+    for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); ++k) {
+        char kind_dir[CROM_PATH_MAX];
+        int written = snprintf(kind_dir, sizeof(kind_dir), "%s/%s", directory,
+                               kinds[k]);
+        if (written < 0 || (size_t)written >= sizeof(kind_dir))
+            continue;
+        DIR *dir = opendir(kind_dir);
+        if (!dir)
+            continue;
+        struct dirent *entry;
+        while ((entry = readdir(dir)) != NULL) {
+            if (entry->d_name[0] == '.')
+                continue;
+            char path[CROM_PATH_MAX];
+            written = snprintf(path, sizeof(path), "%s/%s", kind_dir,
+                               entry->d_name);
+            if (written < 0 || (size_t)written >= sizeof(path))
+                continue;
+            struct stat info;
+            if (stat(path, &info) != 0 || !S_ISREG(info.st_mode))
+                continue;
+            if (count == capacity) {
+                size_t next = capacity ? capacity * 2 : 8;
+                zip_entry_t *grown = realloc(entries, next * sizeof(*entries));
+                if (!grown)
+                    break;
+                entries = grown;
+                char **grown_paths = realloc(paths, next * sizeof(*paths));
+                if (!grown_paths)
+                    break;
+                paths = grown_paths;
+                char **grown_names = realloc(names, next * sizeof(*names));
+                if (!grown_names)
+                    break;
+                names = grown_names;
+                capacity = next;
+            }
+            char zip_name[512];
+            written = snprintf(zip_name, sizeof(zip_name), "%s/%s", kinds[k],
+                               entry->d_name);
+            if (written < 0 || (size_t)written >= sizeof(zip_name))
+                continue;
+            paths[count] = strdup(path);
+            names[count] = strdup(zip_name);
+            if (!paths[count] || !names[count]) {
+                free(paths[count]);
+                free(names[count]);
+                break;
+            }
+            entries[count].path = paths[count];
+            entries[count].name = names[count];
+            ++count;
+        }
+        closedir(dir);
+    }
+    if (!count) {
+        free(entries);
+        free(paths);
+        free(names);
+        return send_error(connection, MHD_HTTP_NOT_FOUND, "no saves");
+    }
+    char cache[CROM_PATH_MAX];
+    char cache_relative[] = "cache";
+    if (make_path(database.state_dir, cache_relative, cache, sizeof(cache)) != 0)
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          "cannot resolve the cache");
+    mkdir_p(cache, NULL, 0);
+    char output[CROM_PATH_MAX];
+    int written = snprintf(output, sizeof(output), "%s/saves-%ld-%ld-%ld.zip",
+                           cache, id, (long)time(NULL), (long)getpid());
+    char error[512] = {0};
+    int zipped = written > 0 && (size_t)written < sizeof(output)
+        ? zip_create(output, entries, count, error, sizeof(error))
+        : -1;
+    for (size_t i = 0; i < count; ++i) {
+        free(paths[i]);
+        free(names[i]);
+    }
+    free(entries);
+    free(paths);
+    free(names);
+    if (zipped != 0)
+        return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
+                          error[0] ? error : "cannot build the archive");
+    char filename[128];
+    snprintf(filename, sizeof(filename), "crom-saves-%ld.zip", id);
+    char *disposition = content_disposition(filename, 1);
+    enum MHD_Result queued = serve_file(connection, output, "application/zip",
+                                        disposition, "private, no-store");
+    free(disposition);
+    unlink(output);
+    return queued;
+}
+
 static enum MHD_Result api_delete_save(struct MHD_Connection *connection,
                                        long id, const char *kind_raw,
                                        const char *filename_raw)
@@ -3593,7 +3778,7 @@ static int add_library(const char *name, const char *path, int persist,
         char message[512] = {0};
         if (have_library &&
             scan_one_library(&library_entry, 0, NULL, &games, NULL, NULL,
-                             message, sizeof(message)) != 0)
+                             NULL, NULL, message, sizeof(message)) != 0)
             fprintf(stderr, "crom: initial scan failed: %s\n", message);
     }
     return 0;
@@ -3731,7 +3916,7 @@ static enum MHD_Result api_reset(struct MHD_Connection *connection)
         if (query_truthy(connection, "background"))
             return api_scan_start(connection, 0, 0);
         long total = 0;
-        if (scan_libraries(0, 0, NULL, &total, NULL, NULL, error,
+        if (scan_libraries(0, 0, NULL, &total, NULL, NULL, NULL, NULL, error,
                            sizeof(error), 1) != 0)
             return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                               error[0] ? error : "scan failed");
@@ -3760,7 +3945,7 @@ static enum MHD_Result api_reset(struct MHD_Connection *connection)
         if (query_truthy(connection, "background"))
             return api_scan_start(connection, 0, 0);
         long total = 0;
-        if (scan_libraries(0, 0, NULL, &total, NULL, NULL, error,
+        if (scan_libraries(0, 0, NULL, &total, NULL, NULL, NULL, NULL, error,
                            sizeof(error), 1) != 0)
             return send_error(connection, MHD_HTTP_INTERNAL_SERVER_ERROR,
                               error[0] ? error : "scan failed");
@@ -3784,6 +3969,8 @@ typedef struct {
     long games;
     long moved;
     long skipped;
+    long added;
+    long removed;
     time_t started;
     time_t finished;
     char error[512];
@@ -3824,9 +4011,12 @@ static void *scan_job_main(void *unused)
     long total = 0;
     long moved = 0;
     long skipped = 0;
+    long added = 0;
+    long removed = 0;
     char error[512] = {0};
     int result = scan_libraries(only, sort, &progress, &total, &moved,
-                                &skipped, error, sizeof(error), 1);
+                                &skipped, &added, &removed, error,
+                                sizeof(error), 1);
     if (result == 0)
         prune_orphans();
 
@@ -3834,6 +4024,8 @@ static void *scan_job_main(void *unused)
     scan_job.running = 0;
     scan_job.failed = result != 0;
     scan_job.games = total;
+    scan_job.added = added;
+    scan_job.removed = removed;
     scan_job.moved = moved;
     scan_job.skipped = skipped;
     scan_job.finished = time(NULL);
@@ -3862,6 +4054,8 @@ static enum MHD_Result api_scan_start(struct MHD_Connection *connection,
     scan_job.games = 0;
     scan_job.moved = 0;
     scan_job.skipped = 0;
+    scan_job.added = 0;
+    scan_job.removed = 0;
     scan_job.started = time(NULL);
     scan_job.finished = 0;
     scan_job_cancel = 0;
@@ -3892,9 +4086,11 @@ static enum MHD_Result api_scan_status(struct MHD_Connection *connection)
     pthread_mutex_lock(&scan_job_mutex);
     sb_printf(&body,
               "{\"running\":%s,\"games\":%ld,\"moved\":%ld,"
-              "\"skipped\":%ld,\"started\":%lld,\"finished\":%lld",
+              "\"skipped\":%ld,\"added\":%ld,\"removed\":%ld,"
+              "\"started\":%lld,\"finished\":%lld",
               scan_job.running ? "true" : "false", scan_job.games,
-              scan_job.moved, scan_job.skipped, (long long)scan_job.started,
+              scan_job.moved, scan_job.skipped, scan_job.added,
+              scan_job.removed, (long long)scan_job.started,
               (long long)scan_job.finished);
     if (scan_job.failed) {
         sb_puts(&body, ",\"error\":");
@@ -3905,6 +4101,19 @@ static enum MHD_Result api_scan_status(struct MHD_Connection *connection)
     enum MHD_Result result = send_json(connection, MHD_HTTP_OK, &body);
     sb_free(&body);
     return result;
+}
+
+static enum MHD_Result api_scan_cancel(struct MHD_Connection *connection)
+{
+    pthread_mutex_lock(&scan_job_mutex);
+    int running = scan_job.running;
+    if (running)
+        scan_job_cancel = 1;
+    pthread_mutex_unlock(&scan_job_mutex);
+    if (!running)
+        return send_error(connection, MHD_HTTP_CONFLICT,
+                          "no scan is running");
+    return send_ok(connection);
 }
 
 /* Cancel a running scan and wait for it, so the database can be closed. */
@@ -4036,7 +4245,7 @@ static enum MHD_Result api_scan(struct MHD_Connection *connection)
     long skipped = 0;
     char error[512] = {0};
     int result = scan_libraries(only, sort, NULL, &total, &moved, &skipped,
-                                error, sizeof(error), 1);
+                                NULL, NULL, error, sizeof(error), 1);
     if (result == 0)
         prune_orphans();
     strbuf body;
@@ -4570,7 +4779,7 @@ static enum MHD_Result finish_upload(struct MHD_Connection *connection,
         int scanned = 0;
         if (have_library &&
             scan_one_library(&library_entry, 0, NULL, &games, NULL, NULL,
-                             error, sizeof(error)) == 0)
+                             NULL, NULL, error, sizeof(error)) == 0)
             scanned = 1;
         strbuf body;
         sb_init(&body);
@@ -4832,6 +5041,8 @@ static enum MHD_Result route_get(struct MHD_Connection *connection,
             return api_game_discset(connection, id);
         if (strcmp(rest, "/saves") == 0)
             return api_list_saves(connection, id);
+        if (strcmp(rest, "/saves.zip") == 0)
+            return api_saves_zip(connection, id);
         if (strncmp(rest, "/saves/", 7) == 0) {
             const char *kind = rest + 7;
             const char *slash = strchr(kind, '/');
@@ -4866,6 +5077,10 @@ static enum MHD_Result route_post(struct MHD_Connection *connection,
                           "cross-origin writes are not allowed");
     if (strcmp(url, "/api/scan") == 0)
         return api_scan(connection);
+    if (strcmp(url, "/api/scan/cancel") == 0)
+        return api_scan_cancel(connection);
+    if (strcmp(url, "/api/games/bulk-user") == 0)
+        return api_bulk_user(connection);
     if (strcmp(url, "/api/reset") == 0)
         return api_reset(connection);
     if (strcmp(url, "/api/libraries") == 0)
@@ -5411,8 +5626,8 @@ int main(int argc, char **argv)
     if (scan_at_startup && library_count) {
         long total = 0;
         char scan_error[512] = {0};
-        if (scan_libraries(0, 0, NULL, &total, NULL, NULL, scan_error,
-                           sizeof(scan_error), 1) != 0)
+        if (scan_libraries(0, 0, NULL, &total, NULL, NULL, NULL, NULL,
+                           scan_error, sizeof(scan_error), 1) != 0)
             fprintf(stderr, "crom: scan warning: %s\n", scan_error);
         else {
             fprintf(stderr, "crom: indexed %ld games\n", total);

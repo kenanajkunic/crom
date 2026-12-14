@@ -342,6 +342,8 @@ const char *mime_type(const char *path)
         return "text/javascript; charset=utf-8";
     if (strcasecmp(dot, ".json") == 0)
         return "application/json; charset=utf-8";
+    if (strcasecmp(dot, ".webmanifest") == 0)
+        return "application/manifest+json";
     if (strcasecmp(dot, ".svg") == 0)
         return "image/svg+xml";
     if (strcasecmp(dot, ".png") == 0)
